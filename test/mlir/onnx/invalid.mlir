@@ -572,6 +572,50 @@ func.func @test_split_verifier_1(%arg0: tensor<2x2xi64>, %arg1: tensor<2xi64>) -
 
 // -----
 
+func.func @test_split_verifier_both_split_and_num_outputs(
+    %arg0: tensor<2x2xi64>, %arg1: tensor<2xi64>) ->
+    (tensor<*xi64>, tensor<*xi64>) {
+  // expected-error @+1 {{'onnx.Split' op does not allow both 'split' and 'num_outputs' to be specified}}
+  %0:2 = "onnx.Split"(%arg0, %arg1) {num_outputs = 2 : si64} :
+      (tensor<2x2xi64>, tensor<2xi64>) ->
+      (tensor<*xi64>, tensor<*xi64>)
+  return %0#0, %0#1 : tensor<*xi64>, tensor<*xi64>
+}
+
+// -----
+
+func.func @test_split_verifier_nonpositive_num_outputs(
+    %arg0: tensor<2x2xi64>) -> tensor<*xi64> {
+  %none = "onnx.NoValue"() {value} : () -> none
+  // expected-error @+1 {{'onnx.Split' op requires 'num_outputs' to be positive}}
+  %0 = "onnx.Split"(%arg0, %none) {num_outputs = 0 : si64} :
+      (tensor<2x2xi64>, none) -> tensor<*xi64>
+  return %0 : tensor<*xi64>
+}
+
+// -----
+
+func.func @test_split_verifier_num_outputs_result_mismatch(
+    %arg0: tensor<2x2xi64>) -> tensor<*xi64> {
+  %none = "onnx.NoValue"() {value} : () -> none
+  // expected-error @+1 {{'onnx.Split' op requires 'num_outputs' to equal the number of variadic results}}
+  %0 = "onnx.Split"(%arg0, %none) {num_outputs = 2 : si64} :
+      (tensor<2x2xi64>, none) -> tensor<*xi64>
+  return %0 : tensor<*xi64>
+}
+
+// -----
+
+func.func @test_split_verifier_no_outputs(%arg0: tensor<2x2xi64>) {
+  %none = "onnx.NoValue"() {value} : () -> none
+  // expected-error @+1 {{'onnx.Split' op requires at least one output}}
+  "onnx.Split"(%arg0, %none) {axis = 0 : si64} :
+      (tensor<2x2xi64>, none) -> ()
+  return
+}
+
+// -----
+
 func.func @test_splitToSequence_verifier_1(%arg0: tensor<2x2xi64>, %arg1: tensor<2xi64>) -> !onnx.Seq<tensor<*xi64>> {
   // expected-error @+1 {{onnx.SplitToSequence: 'axis' value is -3, accepted range is [-2, 1]}}
   %1 = "onnx.SplitToSequence"(%arg0, %arg1) {axis = -3 : si64} : (tensor<2x2xi64>, tensor<2xi64>) -> !onnx.Seq<tensor<*xi64>>
@@ -834,6 +878,16 @@ func.func @test_random_normal_like_wrong_dtype(%arg0: tensor<1x1x28x28xf32>) -> 
 
 // -----
 
+func.func @test_transpose_repeated_axis(
+    %arg0: tensor<2x3x4xf32>) -> tensor<*xf32> {
+  // expected-error @+1 {{'onnx.Transpose' op perm attribute contains repeated axis 0}}
+  %0 = "onnx.Transpose"(%arg0) {perm = [0, 0, 1]} :
+      (tensor<2x3x4xf32>) -> tensor<*xf32>
+  "onnx.Return"(%0) : (tensor<*xf32>) -> ()
+}
+
+// -----
+
 func.func @test_random_uniform_wrong_dtype() -> tensor<*xf16> {
   // expected-error @+1 {{'onnx.RandomUniform' op result element type f16 does not match the dtype f32}}
   %0 = "onnx.RandomUniform"() {shape = [3, 4, 5], dtype = 1 : si64, high = 1.000000e+00 : f32, low = 0.000000e+00 : f32, seed = 2.000000e+00 : f32} : () -> tensor<*xf16>
@@ -964,4 +1018,58 @@ func.func @test_pad_axes_not_1d(%arg0: tensor<2x3xf32>, %axes: tensor<1x1xi64>) 
   // expected-error @+1 {{'onnx.Pad' op axes must be a 1-D tensor, got rank 2}}
   %0 = "onnx.Pad"(%arg0, %pads, %none, %axes) {mode = "constant"} : (tensor<2x3xf32>, tensor<2xi64>, none, tensor<1x1xi64>) -> tensor<*xf32>
   "onnx.Return"(%0) : (tensor<*xf32>) -> ()
+}
+
+// -----
+
+func.func @test_deform_conv_bad_offset_channels(%arg0 : tensor<1x1x3x3xf32>, %arg1 : tensor<1x1x2x2xf32>, %arg2 : tensor<1x4x2x2xf32>) -> tensor<*xf32> {
+  %cst = "onnx.NoValue"() {value} : () -> none
+  // expected-error @+1 {{offset must have offset_group * prod(kernel_shape) * spatial_rank channels}}
+  %0 = "onnx.DeformConv"(%arg0, %arg1, %arg2, %cst, %cst) {kernel_shape = [2, 2]} : (tensor<1x1x3x3xf32>, tensor<1x1x2x2xf32>, tensor<1x4x2x2xf32>, none, none) -> tensor<*xf32>
+  "onnx.Return"(%0) : (tensor<*xf32>) -> ()
+}
+
+// -----
+
+func.func @test_deform_conv_bad_mask_channels(%arg0 : tensor<1x1x3x3xf32>, %arg1 : tensor<1x1x2x2xf32>, %arg2 : tensor<1x8x2x2xf32>, %arg3 : tensor<1x8x2x2xf32>) -> tensor<*xf32> {
+  %cst = "onnx.NoValue"() {value} : () -> none
+  // expected-error @+1 {{mask must have offset_group * prod(kernel_shape) channels}}
+  %0 = "onnx.DeformConv"(%arg0, %arg1, %arg2, %cst, %arg3) {kernel_shape = [2, 2]} : (tensor<1x1x3x3xf32>, tensor<1x1x2x2xf32>, tensor<1x8x2x2xf32>, none, tensor<1x8x2x2xf32>) -> tensor<*xf32>
+  "onnx.Return"(%0) : (tensor<*xf32>) -> ()
+}
+
+// -----
+
+func.func @test_deform_conv_bad_offset_group(%arg0 : tensor<1x3x3x3xf32>, %arg1 : tensor<1x3x2x2xf32>, %arg2 : tensor<1x16x2x2xf32>) -> tensor<*xf32> {
+  %cst = "onnx.NoValue"() {value} : () -> none
+  // expected-error @+1 {{Channel In (C) must be a multiple of offset_group}}
+  %0 = "onnx.DeformConv"(%arg0, %arg1, %arg2, %cst, %cst) {kernel_shape = [2, 2], offset_group = 2 : si64} : (tensor<1x3x3x3xf32>, tensor<1x3x2x2xf32>, tensor<1x16x2x2xf32>, none, none) -> tensor<*xf32>
+  "onnx.Return"(%0) : (tensor<*xf32>) -> ()
+}
+
+// -----
+
+func.func @test_deform_conv_bad_offset_batch(%arg0 : tensor<1x1x3x3xf32>, %arg1 : tensor<1x1x2x2xf32>, %arg2 : tensor<2x8x2x2xf32>) -> tensor<*xf32> {
+  %cst = "onnx.NoValue"() {value} : () -> none
+  // expected-error @+1 {{offset batch size must match the input}}
+  %0 = "onnx.DeformConv"(%arg0, %arg1, %arg2, %cst, %cst) {kernel_shape = [2, 2]} : (tensor<1x1x3x3xf32>, tensor<1x1x2x2xf32>, tensor<2x8x2x2xf32>, none, none) -> tensor<*xf32>
+  "onnx.Return"(%0) : (tensor<*xf32>) -> ()
+}
+
+// -----
+
+func.func @test_deform_conv_bad_offset_spatial(%arg0 : tensor<1x1x3x3xf32>, %arg1 : tensor<1x1x2x2xf32>, %arg2 : tensor<1x8x3x3xf32>) -> tensor<1x1x2x2xf32> {
+  %cst = "onnx.NoValue"() {value} : () -> none
+  // expected-error @+1 {{offset spatial dimensions must match the output}}
+  %0 = "onnx.DeformConv"(%arg0, %arg1, %arg2, %cst, %cst) {kernel_shape = [2, 2]} : (tensor<1x1x3x3xf32>, tensor<1x1x2x2xf32>, tensor<1x8x3x3xf32>, none, none) -> tensor<1x1x2x2xf32>
+  "onnx.Return"(%0) : (tensor<1x1x2x2xf32>) -> ()
+}
+
+// -----
+
+func.func @test_deform_conv_bad_mask_spatial(%arg0 : tensor<1x1x3x3xf32>, %arg1 : tensor<1x1x2x2xf32>, %arg2 : tensor<1x8x2x2xf32>, %arg3 : tensor<1x4x3x3xf32>) -> tensor<1x1x2x2xf32> {
+  %cst = "onnx.NoValue"() {value} : () -> none
+  // expected-error @+1 {{mask spatial dimensions must match the output}}
+  %0 = "onnx.DeformConv"(%arg0, %arg1, %arg2, %cst, %arg3) {kernel_shape = [2, 2]} : (tensor<1x1x3x3xf32>, tensor<1x1x2x2xf32>, tensor<1x8x2x2xf32>, none, tensor<1x4x3x3xf32>) -> tensor<1x1x2x2xf32>
+  "onnx.Return"(%0) : (tensor<1x1x2x2xf32>) -> ()
 }

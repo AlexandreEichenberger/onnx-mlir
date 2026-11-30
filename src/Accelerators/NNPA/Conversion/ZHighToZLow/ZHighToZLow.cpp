@@ -2339,12 +2339,14 @@ struct ZHighToZLowExtendedLayoutTransformLowering
     : public OpConversionPattern<ZHighExtendedLayoutTransformOp> {
   using OpAdaptor = typename ZHighExtendedLayoutTransformOp::Adaptor;
   bool enableParallel = false;
+  bool enableCollapse = false;
   bool disableSaturation = false;
 
   ZHighToZLowExtendedLayoutTransformLowering(TypeConverter &typeConverter,
-      MLIRContext *ctx, bool enableParallel, bool disableSaturation)
+      MLIRContext *ctx, bool enableParallel, bool enableCollapse,
+      bool disableSaturation)
       : OpConversionPattern<ZHighExtendedLayoutTransformOp>(typeConverter, ctx),
-        disableSaturation(disableSaturation) {
+        enableCollapse(enableCollapse), disableSaturation(disableSaturation) {
     this->enableParallel =
         enableParallel &&
         OnnxToKrnlLoweringConfiguration::enableSpecificParallelOps.isEnabled(
@@ -2425,10 +2427,30 @@ struct ZHighToZLowExtendedLayoutTransformLowering
     // Inner dim is tiled by innerTile; guaranteed to be full tile.
     ubs[loopRank - 1] = ubs[loopRank - 1].ceilDiv(innerTile);
 
-    // Handle parallelism here.
-    int maxId = std::min(loopRank - 1, (int64_t)2);
-    auto plan = KrnlParallelPlan::noCollapse(
-        loopDef, /*first*/ 0, /*last excl*/ maxId, /*cost*/ {4});
+    // Handle parallelism here. Each (split) source position maps to exactly one
+    // output position through the split, the transpose permutation and the
+    // merge, so distinct iterations write disjoint innerTile-wide slices and
+    // any run of outer levels may be collapsed. The per-iteration stick
+    // pointers (beforeStickLoop) and offsets are computed inside the body, so
+    // each thread has its own.
+    //
+    // The tiled innermost level stays out of both windows: it is the SIMD
+    // span (sticks of innerTile elements) and is kept sequential.
+    //
+    // Both windows stop at the top two levels. A group reaching deeper fuses
+    // a dynamic level (e.g. seq) with the levels below it, and recovering the
+    // indices then costs several divides by that dynamic extent per iteration,
+    // against a body of a single stick. Capped at two, the group is at most
+    // batch x seq (one dynamic divide), and the remaining levels run as a
+    // sequential loop inside each fused iteration.
+    //
+    // bodyCost: one innermost iteration converts or copies one stick of
+    // innerTile elements.
+    int64_t parLevels = std::min(loopRank - 1, (int64_t)2);
+    KrnlParallelPlan plan(loopDef, enableCollapse,
+        /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/parLevels,
+        /*collapseLastExclusiveDim=*/parLevels,
+        {.minTripCountForParallel = 4, .bodyCost = innerTile});
     if (enableParallel) {
       plan.tryCreateParallel(
           create.krnl, op, "dlf16-f32 conversion fully parallelized", lbs, ubs);
@@ -2548,11 +2570,14 @@ struct ZHighToZLowFusedExtLayoutTransformLowering
   using Base = FusedOpKindLowering<ExtLayoutTransformFusionHelper>;
   using OpAdaptor = typename ONNXFusedOp::Adaptor;
   bool enableParallel = false;
+  bool enableCollapse = false;
   bool disableSaturation = false;
 
   ZHighToZLowFusedExtLayoutTransformLowering(TypeConverter &typeConverter,
-      MLIRContext *ctx, bool enableParallel, bool disableSaturation)
-      : Base(typeConverter, ctx), disableSaturation(disableSaturation) {
+      MLIRContext *ctx, bool enableParallel, bool enableCollapse,
+      bool disableSaturation)
+      : Base(typeConverter, ctx), enableCollapse(enableCollapse),
+        disableSaturation(disableSaturation) {
     this->enableParallel =
         enableParallel &&
         OnnxToKrnlLoweringConfiguration::enableSpecificParallelOps.isEnabled(
@@ -2675,9 +2700,13 @@ struct ZHighToZLowFusedExtLayoutTransformLowering
     assert((int64_t)ubs.size() == loopRank && "missing ubs values");
     ubs[loopRank - 1] = ubs[loopRank - 1].ceilDiv(innerTile);
 
-    int maxId = std::min(loopRank - 1, (int64_t)2);
-    auto plan = KrnlParallelPlan::noCollapse(
-        loopDef, /*first*/ 0, /*last excl*/ maxId, /*cost*/ {4});
+    // Same nest, collapse argument and windows as the unfused
+    // ZHighToZLowExtendedLayoutTransformLowering above.
+    int64_t parLevels = std::min(loopRank - 1, (int64_t)2);
+    KrnlParallelPlan plan(loopDef, enableCollapse,
+        /*parFirstInclusiveDim=*/0, /*parLastExclusiveDim=*/parLevels,
+        /*collapseLastExclusiveDim=*/parLevels,
+        {.minTripCountForParallel = 4, .bodyCost = innerTile});
     if (enableParallel) {
       plan.tryCreateParallel(
           create.krnl, op, "dlf16-f32 conversion fully parallelized", lbs, ubs);
@@ -2790,7 +2819,7 @@ struct ZHighToZLowFusedExtLayoutTransformLowering
 
 //===----------------------------------------------------------------------===//
 // Lowering for kind "zhigh.expand-mul-stick":
-//   Unsqueeze(axis P) -> Expand(dim P: 1->N) -> Mul(scalar) -> Reshape
+//   Unsqueeze(axis P) -> Mul(scalar)? -> Expand(dim P: 1->N) -> Reshape
 //   (collapses mid-space dims [F, F+C-1]) -> ZHighStick
 //
 // Computed as a single tiled loop nest over the *original* (pre-unsqueeze)
@@ -3045,8 +3074,12 @@ struct ZHighToZLowFusedExpandMulStickLowering
 
 //===----------------------------------------------------------------------===//
 // Lowering for kind "zhigh.concat-expand-stick":
-//   Concat(2 inputs, axis A) -> Unsqueeze(axis P) -> F32ToDLF16 ->
-//   Expand(dim P: 1->N) -> Reshape (collapses [0..P]) -> LayoutTransform
+//   Concat(2 inputs, axis A) -> Unsqueeze(axis P) -> Mul(scalar)? ->
+//   F32ToDLF16 -> Expand(dim P: 1->N) -> Reshape (collapses [0..P]) ->
+//   LayoutTransform
+// or, for the 1-step stick tail:
+//   Concat -> Unsqueeze(axis P) -> Mul(scalar)? -> Expand(dim P: 1->N) ->
+//   Reshape -> ZHighStick
 //
 // Computed as an outer loop over dims [0,A) (shared by both concat inputs),
 // containing two back-to-back tiled inner loop nests over dims [A,R) -- one
@@ -3091,10 +3124,10 @@ struct ZHighToZLowFusedConcatExpandStickLowering
   // result buffer, so that instance shares this tile's read with the
   // stickified writes instead of being re-read by a separate loop nest.
   // scalarConst, when non-null, is the (once-created) constant for the
-  // 1-step stick tail's optional Mul -- applied to the read values right
-  // before the DLF16 conversion, after the concatWriteIdx store below, since
-  // Concat's own result must reflect concat semantics, not the later Mul.
-  // Null for the existing 2-step tail (which has no Mul step at all).
+  // chain's optional scalar Mul (either tail) -- applied to the F32 read
+  // values right before the DLF16 conversion, after the concatWriteIdx store
+  // below, since Concat's own result must reflect concat semantics, not the
+  // later Mul. Null when the chain has no Mul.
   void emitVectorizedConversion(const KrnlBuilder &ck2,
       IndexExprScope &midScope, int64_t readIdx, int64_t N,
       std::optional<int64_t> concatWriteIdx, UnifiedStickSupportList &uss,
@@ -3234,11 +3267,12 @@ struct ZHighToZLowFusedConcatExpandStickLowering
     int64_t F = fusion.reshapeFirstCollapsedDim;
     int64_t C = fusion.reshapeCollapsedCount;
     bool effectiveDisableSaturation = fusion.noSaturation || disableSaturation;
-    // A neutral (1.f) scalar means either the 2-step tail (no Mul step at
-    // all) or a 1-step stick tail whose source chain had no Mul op (mulScalar
-    // stays at its default then) -- skip the multiply entirely rather than
-    // emitting a multiply-by-one, exactly like
-    // ZHighToZLowFusedExpandMulStickLowering above.
+    // The optional scalar Mul (either tail) is applied in F32 right before
+    // the DLF16 conversion, in emitVectorizedConversion. A neutral (1.f)
+    // scalar means the source chain had no Mul op (mulScalar stays at its
+    // default then) -- skip the multiply entirely rather than emitting a
+    // multiply-by-one, exactly like ZHighToZLowFusedExpandMulStickLowering
+    // above.
     bool hasMulScalar = fusion.mulScalar != 1.0f;
     Value scalarConst = hasMulScalar
                             ? create.math.constant(rewriter.getF32Type(),
@@ -3857,11 +3891,11 @@ void populateZHighToZLowConversionPattern(mlir::RewritePatternSet &patterns,
   patterns.insert<ZHighToZLowQuantizedMatMulOpLowering>(typeConverter, ctx);
   // Extended transpose
   patterns.insert<ZHighToZLowExtendedLayoutTransformLowering>(
-      typeConverter, ctx, enableParallel, disableSaturation);
+      typeConverter, ctx, enableParallel, enableCollapse, disableSaturation);
   // FusedOp: one pattern per zhigh.* kind.  The benefit-0 FusedOpInlineFallback
   // catch-all for unregistered kinds is in populateONNXToKrnlConversionPattern.
   patterns.insert<ZHighToZLowFusedExtLayoutTransformLowering>(
-      typeConverter, ctx, enableParallel, disableSaturation);
+      typeConverter, ctx, enableParallel, enableCollapse, disableSaturation);
   patterns.insert<ZHighToZLowFusedExpandMulStickLowering>(
       typeConverter, ctx, enableParallel, enableCollapse, disableSaturation);
   patterns.insert<ZHighToZLowFusedConcatExpandStickLowering>(

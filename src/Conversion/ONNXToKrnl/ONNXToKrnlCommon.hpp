@@ -391,7 +391,7 @@ void populateLoweringONNXDetOpPattern(mlir::RewritePatternSet &,
     mlir::TypeConverter &, mlir::MLIRContext *, bool enableParallel);
 void populateLoweringONNXElementwiseOpPattern(mlir::RewritePatternSet &,
     mlir::TypeConverter &, mlir::MLIRContext *, DimAnalysis *, bool enableSIMD,
-    bool enableParallel);
+    bool enableParallel, bool enableCollapse);
 void populateLoweringONNXGemmOpPattern(mlir::RewritePatternSet &,
     mlir::TypeConverter &, mlir::MLIRContext *, bool enableTiling,
     bool enableSIMD, bool enableParallel);
@@ -450,6 +450,8 @@ void populateLoweringONNXNormalizationOpPattern(mlir::RewritePatternSet &,
 void populateLoweringONNXPoolingOpPattern(
     mlir::RewritePatternSet &, mlir::TypeConverter &, mlir::MLIRContext *);
 void populateLoweringONNXGridSampleOpPattern(mlir::RewritePatternSet &,
+    mlir::TypeConverter &, mlir::MLIRContext *, bool enableParallel);
+void populateLoweringONNXDeformConvOpPattern(mlir::RewritePatternSet &,
     mlir::TypeConverter &, mlir::MLIRContext *, bool enableParallel);
 
 // `ObjectDetection` directory methods:
@@ -551,7 +553,7 @@ void populateLoweringONNXSliceOpPattern(mlir::RewritePatternSet &,
 // src/Dialect/ONNX/Transforms/ONNXFusionOpHelper.hpp.
 void populateLoweringONNXFusedSplitOpGatherOpPattern(mlir::RewritePatternSet &,
     mlir::TypeConverter &, mlir::MLIRContext *, bool enableSIMD,
-    bool enableParallel);
+    bool enableParallel, bool enableCollapse);
 void populateLoweringONNXSqueezeOpPattern(
     mlir::RewritePatternSet &, mlir::TypeConverter &, mlir::MLIRContext *);
 void populateLoweringONNXSqueezeV11OpPattern(
