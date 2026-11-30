@@ -41,6 +41,10 @@ public:
   int enter(int32_t slot);
   int close();
   int waitEmpty();
+  // pomp_open_pool_and_create_pthreads and pomp_close_pool_and_join_pthreads: a
+  // pool of pthreads that pomp creates and joins itself.
+  int openAndCreatePthreads(int fallback, int *limit);
+  int closeAndJoinPthreads();
   bool isOpen(Order o = Order::SeqCst) const { return state_.load(o) == kOpen; }
   int size() const { return numPoolThreads_.load(); }
   // Fork that finds the pool not open: warn once if it was never opened.
@@ -68,6 +72,8 @@ private:
   void releaseIdle();
   // Post to the sleepers among `workers` whose bit this call clears.
   int wakeSleepers(SlotMask workers);
+  // Join the pthreads this pool created; under pthreadsMutex_.
+  void joinPthreads();
 
   // Slot i is out iff it is an idle pool thread. Every slot starts busy.
   alignas(kCacheLine) AtomicMask busy_{SlotMask::below(kMaxThreads)};
@@ -85,6 +91,13 @@ private:
   Atomic<int> allocated_; // The descriptors exist.
   Atomic<int> numPoolThreads_;
   Atomic<int> neverOpenedSeen_;
+  // The cycle openAndCreatePthreads opened, if any: its pthreads, on slots
+  // 1..pthreadsCount_. Under pthreadsMutex_, which orders
+  // openAndCreatePthreads and closeAndJoinPthreads.
+  Mutex pthreadsMutex_;
+  bool pthreadsOwned_ = false;
+  int pthreadsCount_ = 0;
+  pthread_t pthreads_[kMaxThreads] = {};
 };
 
 POMP_CONSTINIT Pool pool;
@@ -269,7 +282,10 @@ void Pool::warnIfNeverOpened() {
                     "the pool threads enter (see pomp.h)\n");
 }
 
-void Pool::init() { openMutex_.init(); }
+void Pool::init() {
+  openMutex_.init();
+  pthreadsMutex_.init();
+}
 
 bool Pool::allocate(int n) {
   // One block, never freed: `n` threads, then `n` teams from the next line,
@@ -294,8 +310,9 @@ bool Pool::allocate(int n) {
 }
 
 // One caller opens a cycle: the others find it open and get POMP_ERR_OPEN,
-// with the limit. The first open allocates the descriptors for
-// OMP_THREAD_LIMIT, else for `fallback`, and only then fixes the limit: on
+// with the limit. The first open allocates the descriptors for the limit of
+// the rule in Settings (OMP_THREAD_LIMIT, else OMP_NUM_THREADS's product, else
+// `fallback`), and only then fixes it: on
 // failure nothing is fixed, and a later open may retry, with another
 // fallback. All before the state store that lets threads enter.
 int Pool::open(int fallback, int *limit) {
@@ -308,13 +325,14 @@ int Pool::open(int fallback, int *limit) {
   if (isOpen())
     return POMP_ERR_OPEN;
   if (!allocated_.load(Order::Relaxed)) {
-    int lim = settings.limit() ? settings.limit() : fallback;
+    int lim = settings.limitToFix(fallback);
     if (!lim)
       return POMP_ERR_LIMIT;
     if (!allocate(lim))
       return POMP_ERR_NOMEM;
     if (!settings.limit())
-      settings.setLimit(lim);
+      settings.setLimit(lim, settings.limitToFix(0) ? Settings::kLimitNumThreads
+                                                    : Settings::kLimitFallback);
     // Publishes the descriptors, and the limit: an entry that sees them also
     // sees the limit, so its slot check is right (see allocatedAcquire).
     allocated_.store(1, Order::Release);
@@ -409,6 +427,70 @@ int Pool::close() {
   ScopedLock<Mutex> lock(openMutex_);
   state_.store(kClosed);
   releaseIdle();
+  return POMP_OK;
+}
+
+// -----------------------------------------------------------------------------
+// Pools that pomp creates itself (pomp_open_pool_and_create_pthreads)
+//
+// For hosts that need no say in their pool threads (C, C++, Python): pomp
+// opens the cycle and lends it limit-1 pthreads of its own. A Java host lends
+// Java threads instead (zIIP eligibility on z/OS), with pomp_open_pool.
+// -----------------------------------------------------------------------------
+
+// A pthread lent to the pool: in it until the close.
+void *pthreadEntry(void *slot) {
+  pool.enter(int32_t(intptr_t(slot)));
+  return nullptr;
+}
+
+// Join the pthreads of an earlier cycle; they have been released.
+void Pool::joinPthreads() {
+  for (int slot = 1; slot <= pthreadsCount_; ++slot)
+    checkPthread(pthread_join(pthreads_[slot], nullptr), "pthread_join");
+  pthreadsOwned_ = false;
+  pthreadsCount_ = 0;
+}
+
+int Pool::openAndCreatePthreads(int fallback, int *limit) {
+  if (!limit)
+    return POMP_ERR_LIMIT;
+  ScopedLock<Mutex> lock(pthreadsMutex_);
+  int rc = open(fallback, limit);
+  if (rc != POMP_OK)
+    return rc; // POMP_ERR_OPEN: another host's cycle (or ours), used as is.
+  // A host closed our previous cycle with pomp_close_pool: its pthreads have
+  // been released; join them before their slots are reused.
+  if (pthreadsOwned_)
+    joinPthreads();
+  int n = *limit;
+  int started = 0;
+  for (int slot = 1; slot < n; ++slot) {
+    if (pthread_create(&pthreads_[slot], nullptr, pthreadEntry,
+            reinterpret_cast<void *>(intptr_t(slot))) != 0)
+      break;
+    started = slot;
+  }
+  pthreadsOwned_ = true;
+  pthreadsCount_ = started;
+  // All in before the first region, so that it gets a full team.
+  while (size() < started)
+    sched_yield();
+  return POMP_OK;
+}
+
+// Close the cycle openAndCreatePthreads opened, and join its pthreads: once
+// this returns, none of them runs pomp code any more. Nothing to do otherwise.
+int Pool::closeAndJoinPthreads() {
+  if (Thread::callerInPomp())
+    return POMP_ERR_STATE;
+  ScopedLock<Mutex> lock(pthreadsMutex_);
+  if (!pthreadsOwned_)
+    return POMP_OK;
+  int rc = close();
+  if (rc != POMP_OK)
+    return rc;
+  joinPthreads();
   return POMP_OK;
 }
 

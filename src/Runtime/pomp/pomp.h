@@ -93,11 +93,20 @@ extern "C" {
 // calls are safe. The pool starts closed. Until it is opened, parallel regions
 // run on one thread.
 //
-// The thread limit is OMP_THREAD_LIMIT if set, else the fallback the host
-// gives its first open; it never changes then. A host should open the pool
-// before model code runs, so that code sizing its work by omp_get_max_threads
-// sees the right value. To lend fewer threads than the limit, a host sets
-// OMP_NUM_THREADS (pomp_set_option) to the team size it will have.
+// The thread limit, initial thread included, is the first of:
+//   1. OMP_THREAD_LIMIT, if set and in [1, POMP_MAX_THREADS];
+//   2. the team sizes of OMP_NUM_THREADS (environment, or pomp_set_option),
+//      one per level up to OMP_MAX_ACTIVE_LEVELS, multiplied, and at most
+//      POMP_MAX_THREADS: "8" gives 8; "4,2" gives 8 (4 if
+//      OMP_MAX_ACTIVE_LEVELS is 1);
+//   3. the fallback the host gives its first open.
+// The first successful open fixes it, and it never changes then. Before,
+// omp_get_thread_limit and omp_get_max_threads report the value of 1 or 2,
+// following the settings as they change; with neither, they return 1 and
+// warn once. A host should open the pool before model code runs, so that code
+// sizing its work by omp_get_max_threads sees the team it will get. To lend
+// fewer threads than the limit, a host sets OMP_NUM_THREADS (pomp_set_option)
+// to the team size it will have.
 //
 // Any number of host threads that are not in the pool may run parallel
 // regions at once, each as the initial thread of its own regions: each
@@ -113,10 +122,11 @@ extern "C" {
 
 // Open the pool for a cycle: threads may enter it, and parallel regions use
 // the threads that have entered. `*limit` returns the thread limit, initial
-// thread included: OMP_THREAD_LIMIT if set; else `fallback_limit`, which the
-// first successful open fixes for the process (later fallbacks are ignored).
+// thread included, by the rule above: OMP_THREAD_LIMIT if set; else the
+// product of OMP_NUM_THREADS; else `fallback_limit`. The first successful
+// open fixes it for the process (later fallbacks are ignored).
 // `fallback_limit` is in [1, POMP_MAX_THREADS], or 0 for none: the open then
-// needs OMP_THREAD_LIMIT, or an earlier open.
+// needs OMP_THREAD_LIMIT, OMP_NUM_THREADS, or an earlier open.
 //
 // POMP_OK: this call opened the pool. Its caller owns the cycle: it starts
 // `*limit` - 1 pool threads, on slots 1..*limit-1, and closes the cycle.
@@ -132,10 +142,11 @@ extern "C" {
 // never used.
 int pomp_open_pool(int fallback_limit, int *limit);
 
-// The thread limit: OMP_THREAD_LIMIT if set, else the fallback of the first
-// successful open; 0 while neither is known. It is what omp_get_thread_limit
-// returns; until it is known, omp_get_thread_limit and omp_get_max_threads
-// return 1, and the first such call prints a warning on stderr.
+// The thread limit by the rule above: the fixed one once the pool has been
+// opened; before, OMP_THREAD_LIMIT or the product of OMP_NUM_THREADS; 0 while
+// none is known. It is what omp_get_thread_limit returns; while it is 0,
+// omp_get_thread_limit and omp_get_max_threads return 1, and the first such
+// call prints a warning on stderr.
 int pomp_get_thread_limit(void);
 
 // The calling thread enters the pool as pool thread `slot`, in
@@ -164,6 +175,24 @@ int pomp_close_pool(void);
 // needed for correctness; for a host thread that wants to join or reuse them.
 // May be called by any thread that is not in the pool.
 int pomp_wait_pool_empty(void);
+
+// A pool of pomp's own threads, for hosts that need no say in them (C, C++,
+// Python): open the pool as pomp_open_pool does, then create `*limit` - 1
+// pthreads that enter it as slots 1..*limit-1, and wait until they are in.
+// Returns as pomp_open_pool: POMP_OK when this call opened the pool and
+// started its threads (some may be missing if pthread_create failed;
+// pomp_pool_size tells); POMP_ERR_OPEN when the pool is already open (by
+// another host, or by an earlier call of this one): nothing is created, and the
+// pool is used as is. A Java host lends Java threads instead, with
+// pomp_open_pool and pomp_enter_pool: on z/OS only those are zIIP-eligible.
+int pomp_open_pool_and_create_pthreads(int fallback_limit, int *limit);
+
+// Close the pool that pomp_open_pool_and_create_pthreads opened, and join its
+// threads: once it returns, none of them runs pomp code. Call it before
+// unloading the library that pomp is linked into (dlclose). Does nothing
+// (POMP_OK) if the pool was not opened by pomp_open_pool_and_create_pthreads.
+// POMP_ERR_STATE from a pool thread or inside a parallel region.
+int pomp_close_pool_and_join_pthreads(void);
 
 // Nonzero while the pool is open.
 int pomp_is_pool_open(void);

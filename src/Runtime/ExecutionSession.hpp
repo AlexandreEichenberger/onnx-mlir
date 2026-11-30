@@ -181,6 +181,16 @@ protected:
   // Path to the .so file.
   std::string sharedLibPath = "";
 
+#ifdef OM_USE_POMP
+  // Pomp's pool of its own threads, in this model's library: opened at load
+  // when OMP_THREAD_LIMIT or OMP_NUM_THREADS is set, closed automatically
+  // before dlclose. If using pomp but not calling this, the model will simply
+  // run sequentially. Note that either this call is used, or the underlying
+  // pomp calls directly, but not both.
+  pompCloseAndJoinFuncType _pompCloseAndJoinFunc = nullptr;
+  void openPompPoolAndCreatePthreads();
+#endif
+
 protected:
   // Common implementation for both public run methods.
   OMTensorList *runImplementation(OMTensorList *input, bool useSignalHandler);

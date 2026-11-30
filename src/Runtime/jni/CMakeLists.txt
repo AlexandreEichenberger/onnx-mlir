@@ -13,12 +13,21 @@ if (ONNX_MLIR_ENABLE_JNI)
   # So now we don't pre-generate the jni header but instead
   # use the GENERATE_NATIVE_HEADERS option of add_jar, which
   # requires cmake 3.11+
+  # With pomp as the OpenMP runtime, OMPool lends Java threads to its pool.
+  set(JAVARUNTIME_POMP_SRCS)
+  set(JNIRUNTIME_POMP_SRCS)
+  if (OMP_SUPPORTED AND ONNX_MLIR_USE_POMP)
+    set(JAVARUNTIME_POMP_SRCS src/com/ibm/onnxmlir/OMPool.java)
+    set(JNIRUNTIME_POMP_SRCS pomp_jni.c)
+  endif()
+
   add_jar(javaruntime
     src/com/ibm/onnxmlir/OMModel.java
     src/com/ibm/onnxmlir/OMLogger.java
     src/com/ibm/onnxmlir/OMRunner.java
     src/com/ibm/onnxmlir/OMTensorList.java
     src/com/ibm/onnxmlir/OMTensor.java
+    ${JAVARUNTIME_POMP_SRCS}
 
     INCLUDE_JARS ${JSONITER_JAR}
     GENERATE_NATIVE_HEADERS jniruntime_header
@@ -48,6 +57,7 @@ if (ONNX_MLIR_ENABLE_JNI)
     jniwrapper.c
     jnilog.c
     jnidummy.c
+    ${JNIRUNTIME_POMP_SRCS}
 
     EXCLUDE_FROM_OM_LIBS
 
@@ -58,6 +68,11 @@ if (ONNX_MLIR_ENABLE_JNI)
     )
   # jniruntime_header is an INTERFACE target, a header-only "library"
   target_link_libraries(jniruntime PRIVATE jniruntime_header)
+  if (OMP_SUPPORTED AND ONNX_MLIR_USE_POMP)
+    target_include_directories(jniruntime PRIVATE
+      ${ONNX_MLIR_SRC_ROOT}/src/Runtime/pomp)
+    target_compile_definitions(jniruntime PRIVATE OM_USE_POMP)
+  endif()
 
   set_target_properties(jniruntime
     PROPERTIES

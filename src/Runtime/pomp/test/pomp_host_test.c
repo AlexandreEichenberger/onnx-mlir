@@ -43,6 +43,9 @@
 //              OMP_THREAD_LIMIT; OMP_NUM_THREADS set by a call)
 //   freeze   : S22, pomp_set_option racing the first open (no
 //              OMP_THREAD_LIMIT; one race per process: run it many times)
+//   pthreads : S23, the limit from OMP_NUM_THREADS, and pools of pomp's own
+//              threads (pomp_open_pool_and_create_pthreads and
+//              pomp_close_pool_and_join_pthreads; no OMP_THREAD_LIMIT)
 //   latency  : leader time in release, and to the next region
 //
 //===----------------------------------------------------------------------===//
@@ -1071,9 +1074,10 @@ static void test_rejoin(long cycles) {
 }
 
 // -----------------------------------------------------------------------------
-// S16: pomp_set_option, before the pool is first opened and after. The limit
-// comes from the open (no OMP_THREAD_LIMIT). With OMP_NUM_THREADS set, calls
-// still override it, as in OpenMP.
+// S16: pomp_set_option, before the pool is first opened and after. No
+// OMP_THREAD_LIMIT: the limit is OMP_NUM_THREADS's, here set by a call to
+// `lim` (S23), which the queries report before the open. With OMP_NUM_THREADS
+// set in the environment, calls still override it, as in OpenMP.
 // -----------------------------------------------------------------------------
 
 
@@ -1092,7 +1096,8 @@ static void test_options(int lim) {
   CHECK(pomp_set_option("POMP_TREE_BARRIER", "") == POMP_ERR_LIMIT);
   // The limit is not a setting: the open gives it.
   CHECK(pomp_set_option("OMP_THREAD_LIMIT", "4") == POMP_ERR_LIMIT);
-  CHECK(pomp_get_thread_limit() == 0);
+  // OMP_NUM_THREADS in the environment (run with =3) gives a limit already.
+  CHECK(pomp_get_thread_limit() == (getenv("OMP_NUM_THREADS") ? 3 : 0));
   // Before the first open: every setting may change.
   CHECK(pomp_set_option("OMP_MAX_ACTIVE_LEVELS", "2") == POMP_OK);
   CHECK(omp_get_max_active_levels() == 2);
@@ -1100,10 +1105,14 @@ static void test_options(int lim) {
   CHECK(omp_get_max_active_levels() == 1);
   CHECK(pomp_set_option("POMP_TREE_BARRIER", "2") == POMP_OK);
   CHECK(pomp_set_option("POMP_SPIN", "auto:20") == POMP_OK);
-  CHECK(pomp_set_option("OMP_NUM_THREADS", "2") == POMP_OK);
-  int want = lim < 2 ? lim : 2;
-  // Regions use the team size set, once the open gives the limit.
-  CHECK(open_pool() == POMP_OK);
+  char buf[16];
+  snprintf(buf, sizeof(buf), "%d", lim);
+  CHECK(pomp_set_option("OMP_NUM_THREADS", buf) == POMP_OK);
+  int want = lim;
+  // Reported before the open (S23); the open's fallback is then ignored.
+  CHECK(pomp_get_thread_limit() == lim && omp_get_max_threads() == lim);
+  int n = 0;
+  CHECK(pomp_open_pool(lim + 1, &n) == POMP_OK && n == lim);
   host_start();
   host_enter_all();
   wait_pool_size(lim - 1);
@@ -1129,6 +1138,7 @@ static void test_options(int lim) {
   CHECK(pomp_wait_pool_empty() == POMP_OK);
   // Still refused once closed: the pool has been opened.
   CHECK(pomp_set_option("OMP_NUM_THREADS", "2") == POMP_ERR_STATE);
+  CHECK(pomp_get_thread_limit() == lim);
   printf("options: limit %d, errors %ld\n", lim, errors);
 }
 
@@ -1180,14 +1190,17 @@ static void test_openrace(long cycles) {
 // to the team size it will have, before the first open: every region then gets
 // a full team of that size, which omp_get_max_threads reports, while
 // omp_get_thread_limit reports the limit. Run with OMP_THREAD_LIMIT unset; the
-// limit is the argument.
+// limit is the argument. As OMP_NUM_THREADS alone would give the limit (S23),
+// the host lists a second level of lim/k, which counts while two levels are
+// active and is never used: no region here nests.
 // -----------------------------------------------------------------------------
 
 static void test_fewer(long cycles, int lim) {
-  int k = lim > 2 ? lim / 2 : lim;
-  char buf[16];
-  snprintf(buf, sizeof(buf), "%d", k);
+  int k = lim > 2 && lim % 2 == 0 ? lim / 2 : lim;
+  char buf[32];
+  snprintf(buf, sizeof(buf), "%d,%d", k, lim / k);
   CHECK(pomp_set_option("OMP_NUM_THREADS", buf) == POMP_OK);
+  CHECK(pomp_set_option("OMP_MAX_ACTIVE_LEVELS", "2") == POMP_OK);
   limit = lim;
   int n = 0;
   CHECK(pomp_open_pool(lim, &n) == POMP_OK && n == lim);
@@ -1202,6 +1215,73 @@ static void test_fewer(long cycles, int lim) {
   for (int i = 1; i < k; ++i)
     pthread_join(th[i], NULL);
   printf("fewer: limit %d, team %d, errors %ld\n", lim, k, errors);
+}
+
+// -----------------------------------------------------------------------------
+// S23: the limit from OMP_NUM_THREADS, and pools of pomp's own threads.
+// No OMP_THREAD_LIMIT. OMP_NUM_THREADS's levels, multiplied up to
+// OMP_MAX_ACTIVE_LEVELS, give the limit: the queries report it before the
+// open, following the settings; the first open fixes it, ignoring its
+// fallback. pomp_open_pool_and_create_pthreads then starts the pool's threads
+// itself, and pomp_close_pool_and_join_pthreads joins them; cycles of both run
+// full teams, and a host cycle in between (pomp_open_pool, no threads) is left
+// alone by pomp_close_pool_and_join_pthreads.
+// -----------------------------------------------------------------------------
+
+static void test_pthreads(long cycles, int lim) {
+  // lim = a * b, with a two-level setting a,b.
+  int a = lim % 2 == 0 && lim > 2 ? 2 : lim, b = lim / a;
+  char buf[32];
+  CHECK(pomp_get_thread_limit() == 0);
+  snprintf(buf, sizeof(buf), "%d,%d", a, b);
+  CHECK(pomp_set_option("OMP_NUM_THREADS", buf) == POMP_OK);
+  // Two levels listed: nested by default, so the product counts.
+  CHECK(omp_get_max_active_levels() == 2);
+  CHECK(pomp_get_thread_limit() == lim && omp_get_thread_limit() == lim);
+  CHECK(omp_get_max_threads() == a);
+  // One active level: only the first counts.
+  CHECK(pomp_set_option("OMP_MAX_ACTIVE_LEVELS", "1") == POMP_OK);
+  CHECK(pomp_get_thread_limit() == a);
+  // A single level: it is the limit, and the team size.
+  snprintf(buf, sizeof(buf), "%d", lim);
+  CHECK(pomp_set_option("OMP_NUM_THREADS", buf) == POMP_OK);
+  CHECK(pomp_get_thread_limit() == lim && omp_get_max_threads() == lim);
+  // Before any open, regions still run on one thread.
+  limit = 1;
+  CHECK(run_region() == 1);
+  // The open fixes it, whatever its fallback, and starts lim-1 threads.
+  int n = 0;
+  CHECK(pomp_open_pool_and_create_pthreads(lim + 1, &n) == POMP_OK && n == lim);
+  CHECK(pomp_pool_size() == lim - 1);
+  // Already open: told, nothing created.
+  CHECK(pomp_open_pool_and_create_pthreads(0, &n) == POMP_ERR_OPEN && n == lim);
+  CHECK(pomp_open_pool(0, &n) == POMP_ERR_OPEN);
+  CHECK(pomp_pool_size() == lim - 1);
+  limit = lim;
+  for (long c = 0; c < cycles; ++c)
+    CHECK(run_region() == lim);
+  CHECK(pomp_close_pool_and_join_pthreads() == POMP_OK);
+  // Joined: no pool thread is left, without waiting.
+  CHECK(pomp_pool_size() == 0 && !pomp_is_pool_open());
+  CHECK(pomp_close_pool_and_join_pthreads() == POMP_OK);
+  // A host's own cycle: pomp_close_pool_and_join_pthreads leaves it alone.
+  CHECK(pomp_open_pool(0, &n) == POMP_OK && n == lim);
+  CHECK(pomp_close_pool_and_join_pthreads() == POMP_OK && pomp_is_pool_open());
+  CHECK(pomp_close_pool() == POMP_OK);
+  // Cycles of pomp's own threads again; one closed by pomp_close_pool, then
+  // reopened: the released threads are joined before their slots are reused.
+  for (int k = 0; k < 20; ++k) {
+    CHECK(pomp_open_pool_and_create_pthreads(0, &n) == POMP_OK && n == lim);
+    for (int r = 0; r < 10; ++r)
+      CHECK(run_region() == lim);
+    if (k % 2)
+      CHECK(pomp_close_pool() == POMP_OK);
+    else
+      CHECK(pomp_close_pool_and_join_pthreads() == POMP_OK);
+  }
+  CHECK(pomp_close_pool_and_join_pthreads() == POMP_OK);
+  CHECK(pomp_wait_pool_empty() == POMP_OK && pomp_pool_size() == 0);
+  printf("pthreads: limit %d, errors %ld\n", lim, errors);
 }
 
 // -----------------------------------------------------------------------------
@@ -1296,6 +1376,11 @@ int main(int argc, char **argv) {
   if (!strcmp(test, "fewer")) {
     // Run without OMP_THREAD_LIMIT; argv[3] is the limit to set.
     test_fewer(n, argc > 3 ? atoi(argv[3]) : 4);
+    return errors ? 1 : 0;
+  }
+  if (!strcmp(test, "pthreads")) {
+    // Run without OMP_THREAD_LIMIT; argv[3] is the limit to set.
+    test_pthreads(n, argc > 3 ? atoi(argv[3]) : 4);
     return errors ? 1 : 0;
   }
   if (!strcmp(test, "lateopen")) {

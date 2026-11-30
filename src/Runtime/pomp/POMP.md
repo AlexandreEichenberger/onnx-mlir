@@ -57,12 +57,13 @@ library gives pomp only its initial value. `POMP_SPIN` may change at any time an
 next waits; the others only before the first `pomp_open_pool` (`POMP_ERR_STATE` after).
 
 The thread limit is not one of these settings: it is `OMP_THREAD_LIMIT` if set, else the
-fallback the host gives `pomp_open_pool` (see "The thread limit").
+product of `OMP_NUM_THREADS`, else the fallback the host gives `pomp_open_pool` (see "The
+thread limit").
 
 | Variable | Meaning |
 |---|---|
-| `OMP_THREAD_LIMIT` | In `[1, 64]`, initial thread included. The thread limit (see "The thread limit"): if set, it wins over the fallback the host gives `pomp_open_pool`. If unset, the first open's fallback gives the limit; until then `omp_get_max_threads` and `omp_get_thread_limit` return 1, with one warning on stderr. If set but invalid, it is ignored with a warning on stderr, as if unset. Read from the environment only |
-| `OMP_NUM_THREADS` | `n` or `n1,n2`: default team size at levels 1 and 2, clamped to the limit once it is known. Default is the limit |
+| `OMP_THREAD_LIMIT` | In `[1, 64]`, initial thread included. The thread limit (see "The thread limit"): if set, it wins over `OMP_NUM_THREADS` and over the fallback the host gives `pomp_open_pool`. If set but invalid, it is ignored with a warning on stderr, as if unset. Read from the environment only |
+| `OMP_NUM_THREADS` | `n` or `n1,n2`: default team size at levels 1 and 2, clamped to the limit. Default is the limit. Without `OMP_THREAD_LIMIT`, it also gives the limit: the product of its levels up to `OMP_MAX_ACTIVE_LEVELS` |
 | `OMP_MAX_ACTIVE_LEVELS` | 1 (default) or 2; 0 means 1 and larger values mean 2. As in libomp, a list in `OMP_NUM_THREADS` implies 2 |
 | `OMP_DISPLAY_ENV` | `TRUE` (or `1`) prints every setting on stderr once, at the first `pomp_open_pool`, in OpenMP's format, each followed by its source: default, environment, or the call that set it. `VERBOSE` adds pomp's build constants. Read from the environment only |
 | `POMP_SPIN` | How long any wait spins before it sleeps: an idle worker, the leader at the join, a thread in a barrier. `auto` (default): each thread adapts, separately for waiting for work and for team waits, between 2 µs and 100 µs: after a wait of *d* µs, the next spin covers 2·*d* if *d* ≤ 100, and halves (down to 2) if *d* > 100. `auto:M` sets the ceiling to M µs (`auto:0` sleeps at once). A number N spins exactly N µs, without adapting (0 sleeps at once). Waits never yield. Why: on z a spinning thread slows an SMT sibling that computes by about 30%, so long waits should sleep; but a wake-up costs 2–10 µs, so short waits that sleep make the next ones longer, and the team keeps falling asleep (see `POMP_Z_Tuning.md`) |
@@ -80,13 +81,22 @@ int pomp_set_option(const char *name,  // a setting of "Environment", by its var
 int pomp_get_thread_limit(void);       // initial thread included; 0 while unknown
 
 // The pool, in the order of a cycle
-int pomp_open_pool(int fallback_limit, // open a cycle; *limit: OMP_THREAD_LIMIT, else the
-                   int *limit);        //   fallback. POMP_OK: the caller owns the cycle;
+int pomp_open_pool(int fallback_limit, // open a cycle; *limit: the thread limit (OMP_THREAD_LIMIT,
+                   int *limit);        //   else OMP_NUM_THREADS's product, else the fallback).
+                                       //   POMP_OK: the caller owns the cycle;
                                        //   POMP_ERR_OPEN: another caller does
 int pomp_enter_pool(int slot);         // calling thread works in the pool, as slot in
                                        //   [1, limit-1]; returns once the pool closes
 int pomp_close_pool(void);             // close the pool and release its threads; does NOT wait
 int pomp_wait_pool_empty(void);        // optional: wait until released threads have returned
+
+// A pool of pomp's own pthreads (C, C++, Python hosts)
+int pomp_open_pool_and_create_pthreads(int fallback_limit, int *limit);
+                                       // pomp_open_pool, then limit-1 pthreads enter it;
+                                       //   POMP_ERR_OPEN: already open, used as is
+int pomp_close_pool_and_join_pthreads(void);
+                                       // close the pool it opened and join its pthreads;
+                                       //   nothing to do if another host opened the pool
 
 // Queries
 int pomp_is_pool_open(void);           // nonzero while open
@@ -112,7 +122,8 @@ others wait a few microseconds.
 - The pool starts closed. Until the first open, every region runs on one thread, and the first
   one that wanted more warns on stderr.
 - `n` returns the thread limit, initial thread included: `OMP_THREAD_LIMIT` if set, else
-  `fallback`, which the first successful open fixes (see "The thread limit").
+  the product of `OMP_NUM_THREADS`, else `fallback`; the first successful open fixes it (see
+  "The thread limit").
 - The first open allocates pomp's descriptors, once, for the limit. If that fails it returns
   `POMP_ERR_NOMEM`, the pool stays closed, and a later open may retry.
 - **One owner per cycle.** An open of a pool already open returns `POMP_ERR_OPEN` and changes
@@ -162,11 +173,17 @@ critical path, so nothing in the protocol makes it wait for workers to arrive or
 The thread limit is the most threads a team can have, the initial thread included, OpenMP's
 `thread-limit-var`, which `omp_get_thread_limit` and `pomp_get_thread_limit` return:
 
-- **`OMP_THREAD_LIMIT`**, if set and in `[1, 64]`. The host's fallback is then ignored.
-- Otherwise, **the fallback of the first successful `pomp_open_pool`**. Later fallbacks are
-  ignored; a fallback of 0 means none, and fails while no limit is known.
+1. **`OMP_THREAD_LIMIT`**, if set and in `[1, 64]`. The rest is then ignored.
+2. Otherwise, **the product of `OMP_NUM_THREADS`**, if set (in the environment or by
+   `pomp_set_option`): its team sizes, one per level up to `OMP_MAX_ACTIVE_LEVELS`, multiplied,
+   and at most 64. `"8"` gives 8; `"4,2"` gives 8, as it nests by default, or 4 with
+   `OMP_MAX_ACTIVE_LEVELS=1`. That is the most threads the teams it asks for use at once, so
+   no team is cut short by the limit. The host's fallback is then ignored.
+3. Otherwise, **the fallback of the first successful `pomp_open_pool`**. Later fallbacks are
+   ignored; a fallback of 0 means none, and fails while no limit is known.
 
-**It is fixed then, and never changes**: pomp allocates its descriptors for it, and code may size
+**The first successful open fixes it, and it never changes then**: pomp allocates its
+descriptors for it, and code may size
 buffers by it. The pool threads are slots `[1, limit−1]`. Slot 0 is the initial thread of a team,
 a role any host thread outside the pool takes in the teams it leads (each root has its own
 descriptor, see "Root descriptors").
@@ -186,10 +203,16 @@ if (pomp_open_pool(16, &n) == POMP_OK)   // OMP_THREAD_LIMIT if set, else 16
 `k − 1` workers and get them all, the recruitment cache hits, and `omp_get_max_threads` returns
 `k`, while `omp_get_thread_limit` returns the limit, as in OpenMP (S21).
 
-**Before the first open**, regions run on one thread whatever the limit. With
-`OMP_THREAD_LIMIT` unset, the queries return 1 and warn once: code that sizes per-thread work
-with them then gets 1, while later teams are larger. A host should therefore open the pool
-before model code runs.
+**Before the first open**, regions run on one thread whatever the limit. The queries
+(`omp_get_thread_limit`, `omp_get_max_threads`, `pomp_get_thread_limit`) report the limit of
+rule 1 or 2, and the team size it gives, following the settings as they change until the open
+fixes them. With neither variable set they return 1 (`pomp_get_thread_limit`: 0) and warn once:
+code that sizes per-thread work with them then gets 1, while later teams are larger. A host
+should therefore open the pool before model code runs.
+
+**Rule 2 and fewer threads than the limit** (S21): `OMP_NUM_THREADS=k` alone makes `k` the
+limit. A host that wants a larger limit with teams of `k` gives the limit by
+`OMP_THREAD_LIMIT`, or lists a second level.
 
 **Relation to the OpenMP standard.** In OpenMP, `thread-limit-var` is initialized from
 `OMP_THREAD_LIMIT` and there is no `omp_set_thread_limit`, so a program cannot change it. pomp
@@ -394,10 +417,22 @@ A host thread that has run regions may enter the pool, and runs regions again af
 Four threads open at once, each with another fallback: exactly one gets `POMP_OK`, the other
 three `POMP_ERR_OPEN`, and all four get the limit back.
 
+**S23. The limit from `OMP_NUM_THREADS`, and pools of pomp's threads** (`pthreads`, run
+without `OMP_THREAD_LIMIT`).
+
+`OMP_NUM_THREADS`, set by calls, gives the limit by rule 2: the queries report it before the
+open and follow each change (two levels, one active level, one level), and the first open fixes
+it, ignoring its fallback. `pomp_open_pool_and_create_pthreads` then starts the pool's
+threads; a second call, or a `pomp_open_pool`, gets `POMP_ERR_OPEN` and creates nothing. Every
+region has a full team. `pomp_close_pool_and_join_pthreads` joins the threads: the pool is
+empty when it returns. It leaves a cycle opened by `pomp_open_pool` alone. Cycles of pomp's
+threads closed by `pomp_close_pool` instead are reopened, their released threads joined first.
+
 **S21. Fewer threads than the limit** (`fewer`, run without `OMP_THREAD_LIMIT`).
 
 The host sets `OMP_NUM_THREADS` to `k`, about half the limit, before the first open, and lends
-`k − 1` threads. Every region has a full team of `k`; `omp_get_max_threads` returns `k`, and
+`k − 1` threads. As `k` alone would be the limit (rule 2), it lists `k,limit/k` with two
+active levels; no region nests. Every region has a full team of `k`; `omp_get_max_threads` returns `k`, and
 `omp_get_thread_limit` the limit.
 
 ### Rules for the host
@@ -936,7 +971,7 @@ entering the pool standing in for the host) and libomp, so their outputs can be 
 | `pomp_test barriers N` | 1–5 barrier pairs per region, team sizes 1 to the limit: after each barrier, every thread must see every other thread's write from before it | No errors at limits 1, 2, 3, 4, 5, 8, 16 and 17, with `POMP_TREE_BARRIER` 0, 2, 5 and 65; also under ThreadSanitizer |
 | `pomp_test cycles N` | Enter, run 10 regions, close: the per-inference pattern | 20000 cycles, no errors; about 200 µs per cycle at limit 8, mostly `pthread_create`/`join` in the test host |
 | `pomp_test bench`, `loop`, `nestbench N n1 n2` | Timings: empty fork/join and barrier; one loop region; an outer team of n1 whose members each fork n2 threads for a loop. `POMP_TEST_CPUS` pins thread t to the t-th CPU listed, for pomp and libomp alike | See `test/run_z.sh`, which runs them against libomp |
-| `pomp_host_test <scenario>` | Host protocol scenarios S1–S21 above, and `latency` (leader time in `pomp_close_pool`) | All pass at limits 2, 3, 4, 8 and 16, `POMP_SPIN` 0 and `auto`, both barrier kinds, both thread-slot variants (774 runs); `latepost` also 3000 cycles at limits 2 to 16; no ThreadSanitizer reports. Limit 1 is not a supported test configuration: `late` and `swap` assume a slot 1 exists |
+| `pomp_host_test <scenario>` | Host protocol scenarios S1–S23 above, and `latency` (leader time in `pomp_close_pool`) | All pass at limits 2, 3, 4, 8 and 16, `POMP_SPIN` 0 and `auto`, both barrier kinds, both thread-slot variants (774 runs); `latepost` also 3000 cycles at limits 2 to 16; no ThreadSanitizer reports. Limit 1 is not a supported test configuration: `late` and `swap` assume a slot 1 exists |
 | `pomp_irbuilder_test` | Code from `-fopenmp-enable-irbuilder`, the OpenMPIRBuilder path MLIR uses, which calls `__kmpc_global_thread_num` on workers | Correct at limits 1, 4, 18; also with `POMP_USE_PTHREAD_KEY` |
 | `test/run_sweep.sh` | Builds both thread-slot variants and runs the tests above (except the timings) at limits 1 to 64, `POMP_TREE_BARRIER` 2, 5 and 65, `POMP_SPIN` 0 and 200000 (µs since the change; the 3228 runs below were with iterations); at 1 active level, and at 2 (`barriers2`, `lockstep`, `nested`, `nestbench` shapes 2x2 to 8x8, host `nest` and `steal`) | 3228 runs, no failures |
 | ThreadSanitizer | `static`, `nested` (both nesting modes), `stress`, `barriers`, `cycles`, and all of `pomp_host_test`, with both barrier kinds and `POMP_SPIN` 0 and 30 (iterations, before it became µs) | No reports |

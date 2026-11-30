@@ -18,6 +18,15 @@
 // initial values; as in OpenMP, a call overrides them. The exception is the
 // thread limit: OMP_THREAD_LIMIT wins over calls. See "Environment" in
 // POMP.md.
+//
+// The thread limit, in order (see "The thread limit" in POMP.md):
+//   1. OMP_THREAD_LIMIT, if set and valid: fixed at init.
+//   2. Else the team sizes of OMP_NUM_THREADS (environment or call), one per
+//      level up to OMP_MAX_ACTIVE_LEVELS, multiplied: "8" gives 8, "4,2"
+//      gives 8, or 4 with OMP_MAX_ACTIVE_LEVELS=1; at most kMaxThreads.
+//   3. Else the fallback of the first successful pomp_open_pool.
+// Until the first open fixes it, 2 follows the settings as they change, and
+// the queries report it; 1 and the fixed value never change.
 class Settings {
 public:
   // Where a setting's value comes from, in the order they apply.
@@ -39,14 +48,27 @@ public:
   void freeze();
   // Read the environment, once, at init.
   void init();
-  // Fix the limit, once: OMP_THREAD_LIMIT if set (at init), else the first
-  // open's fallback, once its descriptors are allocated (Pool::open).
-  void setLimit(int lim);
+  // Where the limit comes from, for OMP_DISPLAY_ENV.
+  enum LimitSource : int8_t { kLimitEnv, kLimitNumThreads, kLimitFallback };
+  // Fix the limit, once: OMP_THREAD_LIMIT if set (at init), else the one the
+  // first open computes (limitToFix), once its descriptors are allocated
+  // (Pool::open).
+  void setLimit(int lim, LimitSource from);
+  // The limit the first open fixes: the fixed one, else the product of the
+  // OMP_NUM_THREADS levels, else `fallback`; 0 if none.
+  int limitToFix(int fallback);
 
-  // The thread limit, OpenMP's thread-limit-var, slot 0 (a team's root)
-  // included: OMP_THREAD_LIMIT if set, else the fallback of the first
-  // successful open. 0 while neither is known; never changes once set.
+  // The thread limit once fixed, OpenMP's thread-limit-var, slot 0 (a team's
+  // root) included; 0 until then (see the rule above). Never changes once
+  // set. What forks and the pool use.
   int limit() const { return limit_.load(Order::Relaxed); }
+  // The limit the queries report: the fixed one, else the one
+  // OMP_NUM_THREADS gives (rule 2); 0 if neither.
+  int reportedLimit() { return limitToFix(0); }
+  // The team size the queries report at `active` enclosing active levels:
+  // numThreads once the limit is fixed; before, OMP_NUM_THREADS's, if set,
+  // else the limit; 0 if no limit is known.
+  int reportedNumThreads(int active);
   // Slots 0..limit-1.
   SlotMask limitSlots() const { return limitSlots_.load(Order::Relaxed); }
   // Warn once that no limit is known.
@@ -114,7 +136,7 @@ private:
   Atomic<int> limit_;
   AtomicMask limitSlots_;            // Slots 0..limit_-1.
   Atomic<int> nthreads_[kMaxActive]; // Default team sizes, clamped to limit_.
-  bool limitFromEnv_ = false;        // For OMP_DISPLAY_ENV; set at init.
+  LimitSource limitSource_ = kLimitEnv; // For OMP_DISPLAY_ENV.
   Atomic<int> noLimitSeen_;
   // Read at every wait: atomics, as POMP_SPIN may change while regions run.
   Atomic<long> spinUs_;
@@ -168,10 +190,8 @@ void Settings::init() {
           "pomp: warning: OMP_THREAD_LIMIT=\"%s\" is not in [1, %d], and is "
           "ignored; pomp_open_pool must give the limit\n",
           s, kMaxThreads);
-    else {
-      limitFromEnv_ = true;
-      setLimit(int(v));
-    }
+    else
+      setLimit(int(v), kLimitEnv);
   }
 }
 
@@ -215,7 +235,9 @@ void Settings::freeze() {
   fprintf(stderr, "  %-22s = '%s'\n", "_OPENMP", "pomp (onnx-mlir)");
   snprintf(v, sizeof(v), "'%d'", limit());
   fprintf(stderr, "  %-22s = %-12s [%s]\n", "OMP_THREAD_LIMIT", v,
-      limitFromEnv_ ? "environment" : "pomp_open_pool fallback");
+      limitSource_ == kLimitEnv          ? "environment"
+      : limitSource_ == kLimitNumThreads ? "from OMP_NUM_THREADS"
+                                         : "pomp_open_pool fallback");
   for (int k = 0; k < kNumOptions; ++k) {
     (this->*kOptions[k].show)(v, sizeof(v));
     fprintf(stderr, "  %-22s = %-12s [%s%s]\n", kOptions[k].name, v,
@@ -344,8 +366,9 @@ bool Settings::setSpin(const char *s) {
   return true;
 }
 
-void Settings::setLimit(int lim) {
+void Settings::setLimit(int lim, LimitSource from) {
   ScopedLock<Mutex> lock(limitMutex_);
+  limitSource_ = from;
   for (int i = 0; i < kMaxActive; ++i) {
     int n = envNthreads_[i];
     nthreads_[i].store(n && n < lim ? n : lim);
@@ -354,11 +377,38 @@ void Settings::setLimit(int lim) {
   limit_.store(lim);
 }
 
+// Rule 2: the product of the team sizes of the levels that may be active.
+// envNthreads_ is under limitMutex_, as setNumThreads writes it.
+int Settings::limitToFix(int fallback) {
+  int lim = limit();
+  if (lim)
+    return lim;
+  ScopedLock<Mutex> lock(limitMutex_);
+  if (!envNthreads_[0])
+    return fallback;
+  int levels = maxActive();
+  long product = 1;
+  for (int i = 0; i < levels && i < kMaxActive; ++i)
+    product *= envNthreads_[i];
+  return product > kMaxThreads ? kMaxThreads : int(product);
+}
+
+int Settings::reportedNumThreads(int active) {
+  if (limit())
+    return numThreads(active);
+  int lim = reportedLimit();
+  if (!lim)
+    return 0;
+  ScopedLock<Mutex> lock(limitMutex_);
+  int n = envNthreads_[active < kMaxActive ? active : kMaxActive - 1];
+  return n && n < lim ? n : lim;
+}
+
 void Settings::warnNoLimit() {
   if (!noLimitSeen_.exchange(1))
     fprintf(stderr,
         "pomp: warning: omp_get_max_threads/omp_get_thread_limit return 1: "
-        "no thread limit is known yet (OMP_THREAD_LIMIT is unset or invalid, "
-        "and no pomp_open_pool has given one); until one does, parallel "
-        "regions run on one thread\n");
+        "no thread limit is known yet (OMP_THREAD_LIMIT and OMP_NUM_THREADS "
+        "are unset or invalid, and no pomp_open_pool has given one); until "
+        "one does, parallel regions run on one thread\n");
 }

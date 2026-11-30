@@ -168,7 +168,7 @@ extern "C" {
 
 int pomp_get_thread_limit(void) {
   ensureInit();
-  return settings.limit();
+  return settings.reportedLimit();
 }
 
 int pomp_open_pool(int fallback_limit, int *limit) {
@@ -184,6 +184,16 @@ int pomp_enter_pool(int slot) {
 int pomp_close_pool(void) {
   ensureInit();
   return pool.close();
+}
+
+int pomp_open_pool_and_create_pthreads(int fallback_limit, int *limit) {
+  ensureInit();
+  return pool.openAndCreatePthreads(fallback_limit, limit);
+}
+
+int pomp_close_pool_and_join_pthreads(void) {
+  ensureInit();
+  return pool.closeAndJoinPthreads();
 }
 
 int pomp_wait_pool_empty(void) {
@@ -335,11 +345,11 @@ int omp_get_active_level(void) {
 
 int omp_in_parallel(void) { return omp_get_active_level() > 0; }
 
-// Until a thread limit is set (pomp.h), these return 1 and warn once.
+// Until a thread limit is known (pomp.h), these return 1 and warn once.
 int omp_get_max_threads(void) {
   int active = omp_get_active_level();
   ensureInit();
-  int n = settings.numThreads(active);
+  int n = settings.reportedNumThreads(active);
   if (n > 0)
     return n;
   settings.warnNoLimit();
@@ -348,7 +358,7 @@ int omp_get_max_threads(void) {
 
 int omp_get_thread_limit(void) {
   ensureInit();
-  int n = settings.limit();
+  int n = settings.reportedLimit();
   if (n > 0)
     return n;
   settings.warnNoLimit();

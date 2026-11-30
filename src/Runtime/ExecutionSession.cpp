@@ -222,6 +222,10 @@ void ExecutionSession::loadModel(const std::string &sharedLibPath,
     }
   }
 
+#ifdef OM_USE_POMP
+  openPompPoolAndCreatePthreads();
+#endif
+
   // Successful completion of initialization.
   isInitialized = true;
 
@@ -241,7 +245,34 @@ void ExecutionSession::loadModel(const std::string &sharedLibPath,
   errno = 0; // No errors.
 }
 
+#ifdef OM_USE_POMP
+// With pomp as the OpenMP runtime, a pool is opened only by a host. Lend it
+// pomp's own threads if the user asked for threads (OMP_THREAD_LIMIT or
+// OMP_NUM_THREADS; pomp derives the limit from them). The model's library
+// has pomp only if compiled with --parallel; otherwise, nothing to do.
+void ExecutionSession::openPompPoolAndCreatePthreads() {
+  using openFuncType = int (*)(int, int *);
+  auto openAndCreate = reinterpret_cast<openFuncType>(
+      dlsym(_sharedLibraryHandle, "pomp_open_pool_and_create_pthreads"));
+  _pompCloseAndJoinFunc = reinterpret_cast<pompCloseAndJoinFuncType>(
+      dlsym(_sharedLibraryHandle, "pomp_close_pool_and_join_pthreads"));
+  if (!openAndCreate || !_pompCloseAndJoinFunc) {
+    _pompCloseAndJoinFunc = nullptr;
+    return;
+  }
+  if (!std::getenv("OMP_THREAD_LIMIT") && !std::getenv("OMP_NUM_THREADS"))
+    return;
+  int limit = 0;
+  openAndCreate(/*fallback_limit=*/0, &limit);
+}
+#endif
+
 ExecutionSession::~ExecutionSession() {
+#ifdef OM_USE_POMP
+  // The pool's threads run code of the library: join them before dlclose.
+  if (_pompCloseAndJoinFunc)
+    _pompCloseAndJoinFunc();
+#endif
 #if defined(_WIN32)
   if (_sharedLibraryHandle.isValid())
     llvm::sys::DynamicLibrary::closeLibrary(_sharedLibraryHandle);
