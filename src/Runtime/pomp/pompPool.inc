@@ -275,8 +275,9 @@ void spinUntil(Cond cond) {
 // runs every region on one thread, and is told why. Not after a close, where
 // one thread is the documented behaviour.
 void Pool::warnIfNeverOpened() {
+  // The load first: once warned, a fork writes nothing shared.
   if (state_.load(Order::Relaxed) == kNeverOpened &&
-      !neverOpenedSeen_.exchange(1))
+      !neverOpenedSeen_.load(Order::Relaxed) && !neverOpenedSeen_.exchange(1))
     fprintf(stderr, "pomp: warning: a parallel region runs on one thread, as "
                     "the pool was never opened; call pomp_open_pool() before "
                     "the pool threads enter (see pomp.h)\n");

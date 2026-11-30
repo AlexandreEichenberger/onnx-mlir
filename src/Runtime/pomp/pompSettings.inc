@@ -56,19 +56,26 @@ public:
   void setLimit(int lim, LimitSource from);
   // The limit the first open fixes: the fixed one, else the product of the
   // OMP_NUM_THREADS levels, else `fallback`; 0 if none.
-  int limitToFix(int fallback);
+  int limitToFix(int fallback) const {
+    int lim = reportedLimit();
+    return lim ? lim : fallback;
+  }
 
   // The thread limit once fixed, OpenMP's thread-limit-var, slot 0 (a team's
   // root) included; 0 until then (see the rule above). Never changes once
   // set. What forks and the pool use.
   int limit() const { return limit_.load(Order::Relaxed); }
   // The limit the queries report: the fixed one, else the one
-  // OMP_NUM_THREADS gives (rule 2); 0 if neither.
-  int reportedLimit() { return limitToFix(0); }
+  // OMP_NUM_THREADS gives (rule 2); 0 if neither. No lock: see
+  // updateReported.
+  int reportedLimit() const { return reportedLimit_.load(Order::Relaxed); }
   // The team size the queries report at `active` enclosing active levels:
-  // numThreads once the limit is fixed; before, OMP_NUM_THREADS's, if set,
-  // else the limit; 0 if no limit is known.
-  int reportedNumThreads(int active);
+  // numThreads once the limit is fixed; before, OMP_NUM_THREADS's, clamped
+  // to the reported limit; 0 if no limit is known.
+  int reportedNumThreads(int active) const {
+    return reportedNthreads_[active < kMaxActive ? active : kMaxActive - 1]
+        .load(Order::Relaxed);
+  }
   // Slots 0..limit-1.
   SlotMask limitSlots() const { return limitSlots_.load(Order::Relaxed); }
   // Warn once that no limit is known.
@@ -119,6 +126,11 @@ private:
   void showMaxActive(char *v, size_t n) const;
   void showTreeMin(char *v, size_t n) const;
   void showSpin(char *v, size_t n) const;
+  // Recompute what the queries report from the settings they depend on:
+  // OMP_NUM_THREADS, OMP_MAX_ACTIVE_LEVELS and the limit. Called under
+  // limitMutex_ by each setter of these, so a query is one load, never a
+  // lock, and never mixes two settings.
+  void updateReported();
 
   Atomic<int> frozen_; // Set by the first open (freeze); under optionMutex_.
   // Serializes setOption (calls, and init's reads of the environment).
@@ -137,6 +149,9 @@ private:
   AtomicMask limitSlots_;            // Slots 0..limit_-1.
   Atomic<int> nthreads_[kMaxActive]; // Default team sizes, clamped to limit_.
   LimitSource limitSource_ = kLimitEnv; // For OMP_DISPLAY_ENV.
+  // What the queries report (see updateReported); 0: unknown.
+  Atomic<int> reportedLimit_;
+  Atomic<int> reportedNthreads_[kMaxActive];
   Atomic<int> noLimitSeen_;
   // Read at every wait: atomics, as POMP_SPIN may change while regions run.
   Atomic<long> spinUs_;
@@ -315,17 +330,21 @@ bool Settings::setNumThreads(const char *s) {
   if (lim)
     for (int i = 0; i < kMaxActive; ++i)
       nthreads_[i].store(vals[i] < lim ? vals[i] : lim);
+  updateReported();
   return true;
 }
 
-// 1 or 2; 0 means 1 and larger values mean 2.
+// 1 or 2; 0 means 1 and larger values mean 2. Under limitMutex_ too: rule 2
+// reads it (updateReported).
 bool Settings::setMaxActive(const char *s) {
   const char *end;
   long v = parseInt(s, &end);
   if (v < 0 || *end)
     return false;
+  ScopedLock<Mutex> lock(limitMutex_);
   maxActive_.store(
       v < 1 ? 1 : (v > kMaxActive ? kMaxActive : int(v)), Order::Relaxed);
+  updateReported();
   return true;
 }
 
@@ -375,37 +394,36 @@ void Settings::setLimit(int lim, LimitSource from) {
   }
   limitSlots_.store(SlotMask::below(lim));
   limit_.store(lim);
+  updateReported();
 }
 
-// Rule 2: the product of the team sizes of the levels that may be active.
-// envNthreads_ is under limitMutex_, as setNumThreads writes it.
-int Settings::limitToFix(int fallback) {
+// Under limitMutex_: the fixed limit, else rule 2, the product of the team
+// sizes of the levels that may be active, else nothing.
+void Settings::updateReported() {
   int lim = limit();
-  if (lim)
-    return lim;
-  ScopedLock<Mutex> lock(limitMutex_);
-  if (!envNthreads_[0])
-    return fallback;
-  int levels = maxActive();
-  long product = 1;
-  for (int i = 0; i < levels && i < kMaxActive; ++i)
-    product *= envNthreads_[i];
-  return product > kMaxThreads ? kMaxThreads : int(product);
+  if (lim) {
+    for (int i = 0; i < kMaxActive; ++i)
+      reportedNthreads_[i].store(numThreads(i), Order::Relaxed);
+  } else if (envNthreads_[0]) {
+    int levels = maxActive();
+    long product = 1;
+    for (int i = 0; i < levels && i < kMaxActive; ++i)
+      product *= envNthreads_[i];
+    lim = product > kMaxThreads ? kMaxThreads : int(product);
+    for (int i = 0; i < kMaxActive; ++i) {
+      int n = envNthreads_[i];
+      reportedNthreads_[i].store(n && n < lim ? n : lim, Order::Relaxed);
+    }
+  } else {
+    for (int i = 0; i < kMaxActive; ++i)
+      reportedNthreads_[i].store(0, Order::Relaxed);
+  }
+  reportedLimit_.store(lim, Order::Relaxed);
 }
 
-int Settings::reportedNumThreads(int active) {
-  if (limit())
-    return numThreads(active);
-  int lim = reportedLimit();
-  if (!lim)
-    return 0;
-  ScopedLock<Mutex> lock(limitMutex_);
-  int n = envNthreads_[active < kMaxActive ? active : kMaxActive - 1];
-  return n && n < lim ? n : lim;
-}
-
+// The load first: once warned, a query writes nothing shared.
 void Settings::warnNoLimit() {
-  if (!noLimitSeen_.exchange(1))
+  if (!noLimitSeen_.load(Order::Relaxed) && !noLimitSeen_.exchange(1))
     fprintf(stderr,
         "pomp: warning: omp_get_max_threads/omp_get_thread_limit return 1: "
         "no thread limit is known yet (OMP_THREAD_LIMIT and OMP_NUM_THREADS "
