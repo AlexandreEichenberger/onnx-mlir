@@ -46,6 +46,9 @@
 //   pthreads : S23, the limit from OMP_NUM_THREADS, and pools of pomp's own
 //              threads (pomp_open_pool_and_create_pthreads and
 //              pomp_close_pool_and_join_pthreads; no OMP_THREAD_LIMIT)
+//   adopt    : S24, a close and the next open while another host thread's
+//              team runs: its workers leave when it ends, and their slots
+//              are entered by the next cycle's threads
 //   latency  : leader time in release, and to the next region
 //
 //===----------------------------------------------------------------------===//
@@ -950,7 +953,8 @@ static void test_nolimit(long cycles, int lim) {
   CHECK(pomp_close_pool() == POMP_OK);
   // Later: the fallback is ignored, 0 included.
   n = 0;
-  CHECK(pomp_open_pool(lim + 1, &n) == POMP_OK && n == lim);
+  CHECK(pomp_open_pool(lim < POMP_MAX_THREADS ? lim + 1 : 1, &n) == POMP_OK &&
+        n == lim);
   CHECK(pomp_close_pool() == POMP_OK);
   n = 0;
   CHECK(pomp_open_pool(0, &n) == POMP_OK && n == lim);
@@ -1112,7 +1116,8 @@ static void test_options(int lim) {
   // Reported before the open (S23); the open's fallback is then ignored.
   CHECK(pomp_get_thread_limit() == lim && omp_get_max_threads() == lim);
   int n = 0;
-  CHECK(pomp_open_pool(lim + 1, &n) == POMP_OK && n == lim);
+  CHECK(pomp_open_pool(lim < POMP_MAX_THREADS ? lim + 1 : 1, &n) == POMP_OK &&
+        n == lim);
   host_start();
   host_enter_all();
   wait_pool_size(lim - 1);
@@ -1223,9 +1228,12 @@ static void test_fewer(long cycles, int lim) {
 // OMP_MAX_ACTIVE_LEVELS, give the limit: the queries report it before the
 // open, following the settings; the first open fixes it, ignoring its
 // fallback. pomp_open_pool_and_create_pthreads then starts the pool's threads
-// itself, and pomp_close_pool_and_join_pthreads joins them; cycles of both run
-// full teams, and a host cycle in between (pomp_open_pool, no threads) is left
-// alone by pomp_close_pool_and_join_pthreads.
+// itself, without waiting for them, and pomp_close_pool_and_join_pthreads
+// joins them; cycles of both run full teams once the threads are in, and a
+// host cycle in between (pomp_open_pool, no threads) is left alone by
+// pomp_close_pool_and_join_pthreads. Cycles closed right after their open:
+// their threads return, also when the next open comes at once; a host cycle
+// opened next may take late ones, which return at its close.
 // -----------------------------------------------------------------------------
 
 static void test_pthreads(long cycles, int lim) {
@@ -1251,13 +1259,18 @@ static void test_pthreads(long cycles, int lim) {
   CHECK(run_region() == 1);
   // The open fixes it, whatever its fallback, and starts lim-1 threads.
   int n = 0;
-  CHECK(pomp_open_pool_and_create_pthreads(lim + 1, &n) == POMP_OK && n == lim);
+  CHECK(pomp_open_pool_and_create_pthreads(
+            lim < POMP_MAX_THREADS ? lim + 1 : 1, &n) == POMP_OK &&
+        n == lim);
+  // It returns without waiting: a region at once runs on those that entered.
+  limit = lim;
+  run_region();
+  wait_pool_size(lim - 1);
   CHECK(pomp_pool_size() == lim - 1);
   // Already open: told, nothing created.
   CHECK(pomp_open_pool_and_create_pthreads(0, &n) == POMP_ERR_OPEN && n == lim);
   CHECK(pomp_open_pool(0, &n) == POMP_ERR_OPEN);
   CHECK(pomp_pool_size() == lim - 1);
-  limit = lim;
   for (long c = 0; c < cycles; ++c)
     CHECK(run_region() == lim);
   CHECK(pomp_close_pool_and_join_pthreads() == POMP_OK);
@@ -1272,6 +1285,7 @@ static void test_pthreads(long cycles, int lim) {
   // reopened: the released threads are joined before their slots are reused.
   for (int k = 0; k < 20; ++k) {
     CHECK(pomp_open_pool_and_create_pthreads(0, &n) == POMP_OK && n == lim);
+    wait_pool_size(lim - 1);
     for (int r = 0; r < 10; ++r)
       CHECK(run_region() == lim);
     if (k % 2)
@@ -1281,6 +1295,35 @@ static void test_pthreads(long cycles, int lim) {
   }
   CHECK(pomp_close_pool_and_join_pthreads() == POMP_OK);
   CHECK(pomp_wait_pool_empty() == POMP_OK && pomp_pool_size() == 0);
+  // Closed at once, before its threads arrive: those late return at once,
+  // and all are joined.
+  for (int k = 0; k < 20; ++k) {
+    CHECK(pomp_open_pool_and_create_pthreads(0, &n) == POMP_OK && n == lim);
+    CHECK(pomp_close_pool_and_join_pthreads() == POMP_OK);
+    CHECK(pomp_pool_size() == 0 && !pomp_is_pool_open());
+  }
+  // Closed at once with pomp_close_pool, and reopened at once by the same
+  // call: the previous threads, some not entered yet, are joined before the
+  // open, so none joins the new cycle and the join returns.
+  for (int k = 0; k < 20; ++k) {
+    CHECK(pomp_open_pool_and_create_pthreads(0, &n) == POMP_OK && n == lim);
+    CHECK(pomp_close_pool() == POMP_OK);
+  }
+  CHECK(pomp_close_pool_and_join_pthreads() == POMP_OK);
+  CHECK(pomp_pool_size() == 0);
+  // Closed at once with pomp_close_pool, and a host's cycle opened at once:
+  // late threads may serve the host's cycle, and its regions complete with
+  // them or without; they return at its close, and are joined.
+  for (int k = 0; k < 20; ++k) {
+    CHECK(pomp_open_pool_and_create_pthreads(0, &n) == POMP_OK && n == lim);
+    CHECK(pomp_close_pool() == POMP_OK);
+    CHECK(pomp_open_pool(0, &n) == POMP_OK && n == lim);
+    for (int r = 0; r < 10; ++r)
+      run_region();
+    CHECK(pomp_close_pool() == POMP_OK);
+    CHECK(pomp_close_pool_and_join_pthreads() == POMP_OK);
+    CHECK(pomp_pool_size() == 0);
+  }
   printf("pthreads: limit %d, errors %ld\n", lim, errors);
 }
 
@@ -1353,6 +1396,73 @@ static void test_freeze(long cycles, int lim) {
   for (int i = 1; i < lim; ++i)
     pthread_join(th[i], NULL);
   printf("freeze: limit %d, errors %ld\n", lim, errors);
+}
+
+// -----------------------------------------------------------------------------
+// S24: a close, then the next open, while a root's team runs. The team's
+// workers belong to the closed cycle: once the team ends they leave, and are
+// never idle in the next cycle. The next cycle's threads entering their slots
+// wait for them to leave, then serve that cycle.
+// -----------------------------------------------------------------------------
+
+static atomic_int adopt_in, adopt_go;
+
+// Every member checks in, then waits until the test lets the team end.
+static void adopt_body(int32_t *gtid, int32_t *tid) {
+  (void)gtid;
+  (void)tid;
+  atomic_fetch_add(&adopt_in, 1);
+  while (!atomic_load(&adopt_go))
+    sched_yield();
+}
+
+static void *adopt_root(void *arg) {
+  (void)arg;
+  __kmpc_fork_call(NULL, 0, (void *)adopt_body);
+  return NULL;
+}
+
+static void test_adopt(long cycles) {
+  pthread_t old[64], next[64], root;
+  void *rc;
+  for (long c = 0; c < cycles; ++c) {
+    // Cycle A: every slot entered, then a root's team takes all of them.
+    CHECK(open_pool() == POMP_OK);
+    for (int i = 1; i < limit; ++i)
+      pthread_create(&old[i], NULL, enter_once, (void *)(intptr_t)i);
+    wait_pool_size(limit - 1);
+    atomic_store(&adopt_in, 0);
+    atomic_store(&adopt_go, 0);
+    pthread_create(&root, NULL, adopt_root, NULL);
+    while (atomic_load(&adopt_in) < limit)
+      sched_yield();
+    // Close A and open B while the team runs; B's threads enter A's slots.
+    CHECK(pomp_close_pool() == POMP_OK);
+    CHECK(open_pool() == POMP_OK);
+    for (int i = 1; i < limit; ++i)
+      pthread_create(&next[i], NULL, enter_once, (void *)(intptr_t)i);
+    struct timespec ts = {0, 1000000};
+    nanosleep(&ts, NULL);
+    // B's threads wait: the slots are held by A's workers, which are busy.
+    CHECK(pomp_pool_size() == limit - 1);
+    CHECK(run_region() == 1);
+    // The team ends: A's workers leave (B is open), and B's threads enter.
+    atomic_store(&adopt_go, 1);
+    pthread_join(root, NULL);
+    for (int i = 1; i < limit; ++i) {
+      pthread_join(old[i], &rc); // Must not hang.
+      CHECK((intptr_t)rc == POMP_OK);
+    }
+    wait_pool_size(limit - 1);
+    CHECK(run_region() == limit);
+    CHECK(pomp_close_pool() == POMP_OK);
+    for (int i = 1; i < limit; ++i) {
+      pthread_join(next[i], &rc);
+      CHECK((intptr_t)rc == POMP_OK);
+    }
+  }
+  CHECK(pomp_wait_pool_empty() == POMP_OK && pomp_pool_size() == 0);
+  printf("adopt: %ld cycles, errors %ld\n", cycles, errors);
 }
 
 int main(int argc, char **argv) {
@@ -1429,6 +1539,8 @@ int main(int argc, char **argv) {
     test_pushfirst();
   else if (!strcmp(test, "openrace"))
     test_openrace(n);
+  else if (!strcmp(test, "adopt"))
+    test_adopt(n);
   else {
     fprintf(stderr, "unknown test %s\n", test);
     return 1;

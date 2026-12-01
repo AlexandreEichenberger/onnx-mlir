@@ -139,7 +139,8 @@ void Team::leaderJoin(Thread &leader, UniqueId uniqueBarrierId) {
 void Thread::fork(int32_t want, Microtask fn, int32_t argc, void **argv) {
   // Until a limit is known it is 0, and so is every team size: the fork
   // serializes. The pool's descriptors exist once it has been opened: the
-  // acquire load of its state below orders their allocation before their use.
+  // acquire load of its current cycle below orders their allocation before
+  // their use.
   int limit = settings.limit();
   if (want <= 0)
     want = settings.numThreads(regions_.active());

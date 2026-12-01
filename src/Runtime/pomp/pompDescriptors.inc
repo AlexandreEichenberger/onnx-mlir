@@ -150,6 +150,31 @@ private:
   TeamWait wait_;
 };
 
+// A pool cycle: the time from a pomp_open_pool to the next pomp_close_pool.
+// Cycle numbers count the opens: n = 1, 2, 3, ..., one more at each open;
+// cycle 0 is the time before the first open. One 64-bit word, a PoolCycle,
+// holds the cycle number and whether that cycle is still open:
+//
+//   bits 63..1: the cycle number n, so that 2 * n is even;
+//   bit 0:      the open bit, 1 from the cycle's open to its close.
+//
+// So cycle n has two words: 2n + 1 while it is open, and 2n once it is
+// closed. 0 is cycle 0, closed: the pool has never been opened. Each open
+// moves to 2(n + 1) + 1, each close clears bit 0, so the words only grow,
+// and two that are equal name the same cycle in the same state.
+//
+// Pool::current_ holds the word of the current cycle (the last opened). A
+// pool thread holds the word it entered under (Thread::cycle), always odd: its
+// cycle, which it serves until that cycle closes. A thread belongs to the open
+// cycle iff its word equals Pool::current_.
+using PoolCycle = uint64_t;
+constexpr PoolCycle kPoolCycleOpenBit = 0x1;
+inline bool isOpenCycle(PoolCycle c) { return c & kPoolCycleOpenBit; }
+inline PoolCycle nextOpenCycle(PoolCycle c) {
+  return (c | kPoolCycleOpenBit) + 2;
+}
+inline PoolCycle closedCycle(PoolCycle c) { return c & ~kPoolCycleOpenBit; }
+
 // A thread descriptor, one per slot.
 class Thread {
 public:
@@ -223,6 +248,12 @@ public:
   int presence(Order o) const { return present_.load(o); }
   void setPresence(int p, Order o = Order::SeqCst) { present_.store(p, o); }
 
+  // The cycle this thread entered under (see PoolCycle). Set by the thread,
+  // before it becomes idle; the clear of its busy bit publishes it to
+  // recruiters, and the join to the leader returning it.
+  void setCycle(PoolCycle c) { wake_.cycle.store(c, Order::Relaxed); }
+  PoolCycle cycle() const { return wake_.cycle.load(Order::Relaxed); }
+
   // Flags of this thread as a worker of a team.
   WorkerSync &sync() { return wake_.sync; }
 
@@ -245,6 +276,9 @@ private:
     int32_t tid = 0;
     // Join and tree barrier.
     WorkerSync sync;
+    // The cycle at entry (setCycle): read by leaders returning the thread,
+    // and by entries as this slot.
+    Atomic<PoolCycle> cycle;
   };
   static_assert(sizeof(WakeLine) == kCacheLine, "one line");
   WakeLine wake_;

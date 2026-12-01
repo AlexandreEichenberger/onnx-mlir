@@ -179,6 +179,7 @@ for L in 2 3 4 8 16 17; do
         run $E "$T/pomp_host_test" $sc
       done
       [ $L -ge 3 ] && run $E "$T/pomp_host_test" swap
+      [ $L -ge 2 ] && run $E "$T/pomp_host_test" adopt 50
       [ $S = 0 ] && run $E "$T/pomp_host_test" sleepers &&
         run $E "$T/pomp_host_test" sleepjoin &&
         run $E "$T/pomp_host_test" rejoin 50 &&

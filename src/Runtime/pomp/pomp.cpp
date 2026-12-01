@@ -16,6 +16,7 @@
 //   __kmpc_push_proc_bind      __kmpc_serialized_parallel
 //   __kmpc_end_serialized_parallel                       __kmpc_barrier
 //   __kmpc_for_static_init_{4,4u,8,8u}                   __kmpc_for_static_fini
+//   __kmpc_critical            __kmpc_critical_with_hint __kmpc_end_critical
 // plus a few omp_* queries.
 //
 // Model: any number of roots, host threads that run regions, each with its
@@ -126,6 +127,7 @@ namespace {
 #include "pompSync.inc"
 #include "pompRegion.inc"
 #include "pompLoop.inc"
+#include "pompCritical.inc"
 // clang-format on
 
 // -----------------------------------------------------------------------------
@@ -143,6 +145,7 @@ void initOnce() {
     pool.init();
     Self::createStorage();
     rootRegistry.init();
+    criticalSleep.init();
     initState.store(2, Order::Release);
   } else {
     while (initState.load(Order::Acquire) != 2)
@@ -317,6 +320,20 @@ void __kmpc_for_static_init_8u(void *, int32_t, int32_t sched, int32_t *plast,
 }
 
 void __kmpc_for_static_fini(void *, int32_t) {}
+
+// The fast path needs no init; a wait inits first (pompCritical.inc). Hints
+// are accepted and ignored, as the OpenMP specification allows.
+void __kmpc_critical(void *, int32_t, CriticalName *name) {
+  CriticalLock::of(name).acquire();
+}
+
+void __kmpc_critical_with_hint(void *, int32_t, CriticalName *name, uint32_t) {
+  CriticalLock::of(name).acquire();
+}
+
+void __kmpc_end_critical(void *, int32_t, CriticalName *name) {
+  CriticalLock::of(name).release();
+}
 
 // -----------------------------------------------------------------------------
 // omp_* queries

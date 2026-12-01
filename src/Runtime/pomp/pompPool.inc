@@ -17,27 +17,43 @@
 // -----------------------------------------------------------------------------
 // Terms used in Pool.
 //
+// Cycle: the time from a pomp_open_pool to the next pomp_close_pool. Each
+//   open starts a new cycle, numbered by the opens: n = 1, 2, 3, ... (0
+//   before the first). The current cycle is the last one opened: open from
+//   its pomp_open_pool to its pomp_close_pool, closed after, until the next
+//   open. A PoolCycle holds both: 2n + 1 while cycle n is open, 2n once it is
+//   closed; so its values only increase (see PoolCycle).
+//
+// A pool thread's cycle: the cycle that was open when the thread entered
+//   the pool (pomp_enter_pool). The thread serves only that cycle: once it
+//   closes, the thread is released, at once if idle, else when its team
+//   returns it, even if a later cycle is open by then.
+//
 // Idle: a pool thread in no team, waiting for work; its busy bit is clear.
+//   Only a thread whose cycle is the current one is ever idle.
 //
 // Recruit: a fork claims idle pool threads as its workers, setting their busy
-//   bits. After the join, they are returned: idle again.
+//   bits. After the join, they are returned: idle again if their cycle is
+//   still the current one, else released.
 //
-// Release: the pool close claims every idle pool thread, as a fork would, but
-//   sets its released bit instead of giving it work. Threads in a team are
-//   released when returned.
+// Release: a thread holding a pool thread's busy bit sets its released bit
+//   instead of giving it work. The close releases every idle pool thread;
+//   a leader releases the workers it returns whose cycle has closed.
 //
 // Leave: a released thread returns from pomp_enter_pool to the host.
 // -----------------------------------------------------------------------------
 
 class Pool {
 public:
-  // At init: the lock of open and close.
+  // Initialize the structure (mainly the locks of open and close).
   void init();
   // Whether the pool's descriptors exist; acquired before reading them.
   bool allocatedAcquire() const { return allocated_.load(Order::Acquire); }
   // The host calls of pomp.h, in the order of a cycle: pomp_open_pool,
   // pomp_enter_pool, pomp_close_pool and pomp_wait_pool_empty.
   int open(int fallback, int *limit);
+  // enter: the calling thread enters as `slot`, into the cycle open when it
+  // arrives; POMP_ERR_CLOSED if none is.
   int enter(int32_t slot);
   int close();
   int waitEmpty();
@@ -45,7 +61,13 @@ public:
   // pool of pthreads that pomp creates and joins itself.
   int openAndCreatePthreads(int fallback, int *limit);
   int closeAndJoinPthreads();
-  bool isOpen(Order o = Order::SeqCst) const { return state_.load(o) == kOpen; }
+  // The current cycle (see PoolCycle), and whether it is open.
+  PoolCycle currentCycle(Order o = Order::SeqCst) const {
+    return current_.load(o);
+  }
+  bool isOpen(Order o = Order::SeqCst) const {
+    return isOpenCycle(currentCycle(o));
+  }
   int size() const { return numPoolThreads_.load(); }
   // Fork that finds the pool not open: warn once if it was never opened.
   void warnIfNeverOpened();
@@ -57,10 +79,14 @@ public:
   SlotMask idle() const;
   // Post to the sleepers among `workers`; see "Wake-up and sleep".
   void wakeSleeping(SlotMask workers);
-  // After the join: make a team's workers idle again.
+  // After the join: return a team's workers, idle again or released (see
+  // "Recruit").
   void returnWorkers(SlotMask workers);
 
 private:
+  // The body of a pthread of openAndCreatePthreads: `slot`, cast to a
+  // pointer, enters the pool as a host thread would.
+  static void *pthreadMain(void *slot);
   // The first open: allocate the descriptors of `n` slots; false if out of
   // memory.
   bool allocate(int n);
@@ -70,6 +96,11 @@ private:
   void wakeReleased(int n);
   // Claim and release every idle pool thread.
   void releaseIdle();
+  // Release `claimed`, pool threads whose busy bits the caller holds.
+  void releaseClaimed(SlotMask claimed);
+  // Of `held`, pool threads whose busy bits the caller holds, those whose
+  // cycle is not `current`: all of them if `current` is closed.
+  SlotMask staleAmong(SlotMask held, PoolCycle current) const;
   // Post to the sleepers among `workers` whose bit this call clears.
   int wakeSleepers(SlotMask workers);
   // Join the pthreads this pool created; under pthreadsMutex_.
@@ -81,19 +112,19 @@ private:
   alignas(kCacheLine) AtomicMask sleeping_;
   // Slot i is in from the release that claimed pool thread i until it leaves.
   alignas(kCacheLine) AtomicMask released_;
-  // kNeverOpened (zero) at start, then kOpen and kClosed by open and close.
-  static constexpr int kNeverOpened = 0;
-  static constexpr int kOpen = 1;
-  static constexpr int kClosed = 2;
-  alignas(kCacheLine) Atomic<int> state_;
+  // The current cycle (see PoolCycle); 0 at start. Written only by open and
+  // close, under openMutex_: each value is stored once, so two loads that
+  // return the same value saw no open nor close in between.
+  alignas(kCacheLine) Atomic<PoolCycle> current_;
   // Serializes open and close: an open that finds the pool open fails.
   Mutex openMutex_;
   Atomic<int> allocated_; // The descriptors exist.
   Atomic<int> numPoolThreads_;
   Atomic<int> neverOpenedSeen_;
   // The cycle openAndCreatePthreads opened, if any: its pthreads, on slots
-  // 1..pthreadsCount_. Under pthreadsMutex_, which orders
-  // openAndCreatePthreads and closeAndJoinPthreads.
+  // 1..pthreadsCount_.
+  // Under pthreadsMutex_, which orders openAndCreatePthreads and
+  // closeAndJoinPthreads.
   Mutex pthreadsMutex_;
   bool pthreadsOwned_ = false;
   int pthreadsCount_ = 0;
@@ -232,12 +263,44 @@ SlotMask Pool::recruit(Team &team, int want, SlotMask prefer) {
   }
 }
 
-// Return a team's workers. A release that ran meanwhile did not see them
-// idle, so release them here; both sides are seq_cst, so one sees the other.
+// Return a team's workers, whose busy bits the leader holds: release those of
+// a closed cycle, and make the others idle. Each thread's cycle was recorded
+// at its entry, before its work: the join orders it before the reads here.
+// A close after the load of `current` may miss the threads made idle: their
+// cycle has then closed, so take back those still idle, and start again. The
+// close stores the current cycle before it reads `busy`, and this clears
+// `busy` before it reloads the current cycle; both seq_cst, so one sees the
+// other.
 void Pool::returnWorkers(SlotMask workers) {
-  busy_.fetchClear(workers);
-  if (!isOpen())
-    releaseIdle();
+  SlotMask held = workers;
+  while (held) {
+    PoolCycle current = currentCycle();
+    SlotMask stale = staleAmong(held, current);
+    if (stale)
+      releaseClaimed(stale);
+    SlotMask fresh = held - stale;
+    if (!fresh)
+      return;
+    busy_.fetchClear(fresh);
+    if (currentCycle() == current)
+      return;
+    // Take back those still idle; others were claimed by the close (which
+    // released them) or by a fork (whose join returns them).
+    SlotMask old = busy_.load();
+    do {
+      held = fresh - old;
+    } while (held && !busy_.compareExchangeWeak(old, old | held));
+  }
+}
+
+SlotMask Pool::staleAmong(SlotMask held, PoolCycle current) const {
+  if (!isOpenCycle(current))
+    return held;
+  SlotMask stale;
+  for (int32_t slot : held)
+    if (threads[slot].cycle() != current)
+      stale |= SlotMask::of(slot);
+  return stale;
 }
 
 // -----------------------------------------------------------------------------
@@ -276,7 +339,7 @@ void spinUntil(Cond cond) {
 // one thread is the documented behaviour.
 void Pool::warnIfNeverOpened() {
   // The load first: once warned, a fork writes nothing shared.
-  if (state_.load(Order::Relaxed) == kNeverOpened &&
+  if (currentCycle(Order::Relaxed) == 0 &&
       !neverOpenedSeen_.load(Order::Relaxed) && !neverOpenedSeen_.exchange(1))
     fprintf(stderr, "pomp: warning: a parallel region runs on one thread, as "
                     "the pool was never opened; call pomp_open_pool() before "
@@ -315,7 +378,7 @@ bool Pool::allocate(int n) {
 // the rule in Settings (OMP_THREAD_LIMIT, else OMP_NUM_THREADS's product, else
 // `fallback`), and only then fixes it: on
 // failure nothing is fixed, and a later open may retry, with another
-// fallback. All before the state store that lets threads enter.
+// fallback. All before the store of the open cycle that lets threads enter.
 int Pool::open(int fallback, int *limit) {
   if (Thread::callerInPomp())
     return POMP_ERR_STATE;
@@ -341,7 +404,8 @@ int Pool::open(int fallback, int *limit) {
   *limit = settings.limit();
   // Freeze before the store that lets forks recruit (see Settings::freeze).
   settings.freeze();
-  state_.store(kOpen);
+  // The next cycle, open.
+  current_.store(nextOpenCycle(currentCycle()));
   return POMP_OK;
 }
 
@@ -355,13 +419,20 @@ int Pool::enter(int32_t slot) {
     return POMP_ERR_STATE;
   Thread &self = threads[slot];
   SlotMask me = SlotMask::of(slot);
-  // Take the slot; wait if its previous thread was released but has not left.
+  // Take the slot. Its previous thread may still be in the pool: refuse if it
+  // belongs to the open cycle and is not released; otherwise it is leaving,
+  // or will be released when its team returns it: wait until it has left.
   for (;;) {
     int observed;
     if (self.claimSlot(observed))
       break;
-    if (observed == Thread::kInPool && !(released_.load() & me))
-      return POMP_ERR_SLOT;
+    if (observed == Thread::kInPool && !(released_.load() & me)) {
+      PoolCycle current = currentCycle();
+      if (!isOpenCycle(current))
+        return POMP_ERR_CLOSED;
+      if (self.cycle() == current)
+        return POMP_ERR_SLOT;
+    }
     sched_yield();
   }
 
@@ -374,18 +445,28 @@ int Pool::enter(int32_t slot) {
   self.clearPost();
   uint64_t epoch = self.epoch();
 
-  // Become idle, then check that the pool is open. A close marks it closed
-  // before claiming the idle threads, so either we see it closed or the
-  // close claims us.
-  busy_.fetchClear(me);
-  if (!isOpen()) {
-    if (!(busy_.fetchSet(me) & me)) {
-      // Nobody claimed this slot: back out.
+  // Join the open cycle: record it as this thread's cycle, then become idle,
+  // then check that the current cycle is unchanged. The record precedes the
+  // clear of the busy bit, so whoever claims this slot sees it. A close
+  // stores the current cycle before it claims the idle threads, so either we
+  // see it change or the close claims us.
+  for (;;) {
+    PoolCycle current = currentCycle();
+    if (!isOpenCycle(current)) {
+      // Closed: back out.
       Self::set(initial);
       self.setPresence(Thread::kFree, Order::Release);
       return POMP_ERR_CLOSED;
     }
-    // Claimed meanwhile, by a release or a fork: serve as any pool thread.
+    self.setCycle(current);
+    busy_.fetchClear(me);
+    if (currentCycle() == current)
+      break;
+    // Cycle `current` closed meanwhile. Claimed by its close (released), or by
+    // a fork (whose join releases us, as of a closed cycle): serve as any pool
+    // thread. Not claimed: busy again, try the next cycle.
+    if (busy_.fetchSet(me) & me)
+      break;
   }
   numPoolThreads_.fetchAdd(1);
 
@@ -403,30 +484,36 @@ int Pool::enter(int32_t slot) {
   return POMP_OK;
 }
 
-// Claim every idle pool thread, as a fork would, mark it released, and start
-// the wake-ups. Called once the pool is marked closed.
+// Claim every idle pool thread, as a fork would, and release it. Called by the
+// close, once the current cycle is closed: every idle thread belongs to a
+// closed cycle.
 void Pool::releaseIdle() {
   SlotMask old = busy_.load(), idle;
   do {
     idle = settings.limitSlots() - old - SlotMask::of(0);
   } while (idle && !busy_.compareExchangeWeak(old, old | idle));
-  if (!idle)
-    return;
-  released_.fetchSet(idle);
-  // Spinning threads see their bit and leave, waking sleepers as they go. If
-  // all claimed threads sleep, post to one to start that chain.
-  if ((sleeping_.load() & idle) == idle)
-    wakeSleepers(SlotMask::of(idle.lowest()));
+  if (idle)
+    releaseClaimed(idle);
+}
+
+// Mark `claimed` released, and start the wake-ups. Spinning threads see their
+// bit and leave, waking sleepers as they go (wakeReleased). If all claimed
+// threads sleep, post to one to start that chain.
+void Pool::releaseClaimed(SlotMask claimed) {
+  released_.fetchSet(claimed);
+  if ((sleeping_.load() & claimed) == claimed)
+    wakeSleepers(SlotMask::of(claimed.lowest()));
 }
 
 int Pool::close() {
   // Not from a pool thread, nor from inside the regions of the calling thread.
   if (Thread::callerInPomp())
     return POMP_ERR_STATE;
-  // Mark closed first: a concurrent entry then backs out or is claimed below.
-  // Under the lock of open, so that opens and closes are ordered.
+  // Mark closed first: a thread that becomes idle concurrently then sees the
+  // current cycle change, or is claimed below. Under the lock of open, so
+  // that opens and closes are ordered.
   ScopedLock<Mutex> lock(openMutex_);
-  state_.store(kClosed);
+  current_.store(closedCycle(currentCycle()));
   releaseIdle();
   return POMP_OK;
 }
@@ -439,13 +526,16 @@ int Pool::close() {
 // Java threads instead (zIIP eligibility on z/OS), with pomp_open_pool.
 // -----------------------------------------------------------------------------
 
-// A pthread lent to the pool: in it until the close.
-void *pthreadEntry(void *slot) {
+// A pthread lent to the pool, as a host thread is: in it until the close.
+void *Pool::pthreadMain(void *slot) {
   pool.enter(int32_t(intptr_t(slot)));
   return nullptr;
 }
 
-// Join the pthreads of an earlier cycle; they have been released.
+// Join the pthreads of a closed cycle: each leaves once released, at the close
+// if idle, else when its team returns it; one that had not entered yet finds
+// the pool closed. If another host opened the pool meanwhile, such a late one
+// serves that cycle, and this waits for its close.
 void Pool::joinPthreads() {
   for (int slot = 1; slot <= pthreadsCount_; ++slot)
     checkPthread(pthread_join(pthreads_[slot], nullptr), "pthread_join");
@@ -454,29 +544,36 @@ void Pool::joinPthreads() {
 }
 
 int Pool::openAndCreatePthreads(int fallback, int *limit) {
+  // Checked before the lock: a pool thread waiting for it could be the one
+  // closeAndJoinPthreads joins under it.
+  if (Thread::callerInPomp())
+    return POMP_ERR_STATE;
   if (!limit)
     return POMP_ERR_LIMIT;
   ScopedLock<Mutex> lock(pthreadsMutex_);
+  // A host closed our previous cycle with pomp_close_pool: join its pthreads
+  // before the open, while the pool is closed. Each then leaves: an idle one
+  // was released by the close, one in a team is released when the team ends,
+  // and one that had not entered yet finds the pool closed. After the open, a
+  // late one would enter the new cycle, and the join would wait for it until
+  // the next close. If our cycle is still open, the open below refuses.
+  if (pthreadsOwned_ && !isOpen())
+    joinPthreads();
   int rc = open(fallback, limit);
   if (rc != POMP_OK)
     return rc; // POMP_ERR_OPEN: another host's cycle (or ours), used as is.
-  // A host closed our previous cycle with pomp_close_pool: its pthreads have
-  // been released; join them before their slots are reused.
-  if (pthreadsOwned_)
-    joinPthreads();
   int n = *limit;
   int started = 0;
   for (int slot = 1; slot < n; ++slot) {
-    if (pthread_create(&pthreads_[slot], nullptr, pthreadEntry,
+    if (pthread_create(&pthreads_[slot], nullptr, pthreadMain,
             reinterpret_cast<void *>(intptr_t(slot))) != 0)
       break;
     started = slot;
   }
   pthreadsOwned_ = true;
   pthreadsCount_ = started;
-  // All in before the first region, so that it gets a full team.
-  while (size() < started)
-    sched_yield();
+  // No wait for them to enter: the caller goes on at once, and regions use
+  // those that have entered (pomp_pool_size tells).
   return POMP_OK;
 }
 

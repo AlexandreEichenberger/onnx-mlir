@@ -239,6 +239,9 @@ public:
   void signal() {
     checkPthread(pthread_cond_signal(&cond_), "pthread_cond_signal");
   }
+  void broadcast() {
+    checkPthread(pthread_cond_broadcast(&cond_), "pthread_cond_broadcast");
+  }
   void wait(Mutex &m) {
     checkPthread(pthread_cond_wait(&cond_, m.native()), "pthread_cond_wait");
   }

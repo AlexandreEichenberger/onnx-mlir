@@ -101,6 +101,7 @@ for v in tls key; do
         done
         [ $L -ge 2 ] && run $E "$T/pomp_host_test" late
         [ $L -ge 3 ] && run $E "$T/pomp_host_test" swap
+        [ $L -ge 2 ] && run $E "$T/pomp_host_test" adopt 50
         if [ $S = 0 ]; then
           run $E "$T/pomp_host_test" sleepers
           run $E "$T/pomp_host_test" sleepjoin

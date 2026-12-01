@@ -93,6 +93,7 @@ int pomp_wait_pool_empty(void);        // optional: wait until released threads 
 // A pool of pomp's own pthreads (C, C++, Python hosts)
 int pomp_open_pool_and_create_pthreads(int fallback_limit, int *limit);
                                        // pomp_open_pool, then limit-1 pthreads enter it;
+                                       //   returns without waiting for them;
                                        //   POMP_ERR_OPEN: already open, used as is
 int pomp_close_pool_and_join_pthreads(void);
                                        // close the pool it opened and join its pthreads;
@@ -134,7 +135,7 @@ others wait a few microseconds.
 |---|---|
 | `POMP_OK` | Success. For `pomp_enter_pool`: the thread worked in the pool, was released by a close, and is back with the host |
 | `POMP_ERR_LIMIT` | `pomp_open_pool` with a null pointer, a fallback not in `[0, 64]`, or a fallback of 0 when no limit is known; `pomp_set_option` with an unknown name or an invalid value |
-| `POMP_ERR_SLOT` | Slot out of range (`[1, limit-1]`), or another thread is in the pool as that slot and not released |
+| `POMP_ERR_SLOT` | Slot out of range (`[1, limit-1]`), or another thread is in the pool as that slot for the open cycle |
 | `POMP_ERR_STATE` | Wrong caller or state: enter, close, open or wait from a pool thread or from inside a parallel region; `pomp_set_option` of a setting other than `POMP_SPIN` once the pool has been opened |
 | `POMP_ERR_CLOSED` | Entry refused at once because the pool is closed (after a close, or before the next open) |
 | `POMP_ERR_NOMEM` | The first open cannot allocate the pool's descriptors; the pool stays closed, and a later open may retry |
@@ -154,16 +155,20 @@ critical path, so nothing in the protocol makes it wait for workers to arrive or
   leader spends 0.1–0.25 µs in `pomp_close_pool` with spinning workers, and 1.2–1.5 µs when all
   of them sleep. The previous blocking version took 0.6–35 µs (spinning) and 10–45 µs (sleeping)
   at 4 to 16 threads.
-- **Open does not wait for anything.** It opens the pool with one store; the first one also
-  sets the limit and allocates. Workers of the previous cycle that are still leaving keep their `busy` bit set until
-  their slot is entered again, so a fork can never recruit them.
+- **Open does not wait for anything.** It opens the pool with one store, which starts the next
+  cycle; the first one also sets the limit and allocates. A pool thread serves only the cycle
+  it entered in. Workers of an earlier cycle that are still leaving keep their `busy` bit set
+  until their slot is entered again, and those still in a team are released when it ends, so
+  a fork can never recruit them.
 - **Forks never wait for pool threads.** A fork takes the workers that are idle at that moment,
   and a team may be smaller than requested. While the pool is closed, a fork runs on the leader
   alone.
-- **Workers in a team when the close runs are released when that team ends.** This happens
-  only if the close comes from another thread than the leader. The leader returns its team
-  after the join, sees the pool closed, and claims and releases the workers itself. That costs
-  one load of the pool's state per region when the pool is open.
+- **Workers in a team when the close runs are released when that team ends**, also if the
+  pool is opened again meanwhile. This happens only if the close comes from another thread
+  than the leader. The leader returns its team after the join: it compares each worker's
+  cycle with the pool's, and releases those of a closed cycle itself, still holding their
+  `busy` bits. That costs one load of the pool's cycle word per region, and one compare per
+  worker, on the line the join has just read.
 - **Waiting is done by whoever needs it**, never by the leader. A pool thread whose slot is still
   being vacated by its previous thread waits for that thread itself. A host thread that wants
   all pool threads back calls `pomp_wait_pool_empty`.
@@ -246,11 +251,15 @@ The pool starts CLOSED at initialization. Without a valid `OMP_THREAD_LIMIT`, th
 claimed since the last close (normally none). An open while OPEN is refused with
 `POMP_ERR_OPEN`: the cycle has one owner (S20).
 
-No thread stays in the pool across a close. `pomp_close_pool` releases every idle thread at
-once, and a thread busy in a team is released by its leader at that team's join. A thread still
-leaving when the next `pomp_open_pool` runs keeps its `busy` bit, so no fork in the new cycle
-recruits it, and it returns to the host normally. A thread joins a cycle only by calling
-`pomp_enter_pool` after that cycle's open (S6).
+A cycle is the time from a `pomp_open_pool` to the next `pomp_close_pool`, numbered by the
+opens: 1, 2, ... At most one cycle is open at a time, none while the pool is closed; the open
+cycle is the current one. A pool thread belongs to the cycle that was open when it called
+`pomp_enter_pool`, and serves no other. `pomp_close_pool` releases every idle thread at
+once, and a thread busy in a team is released by its leader at that team's join, whether the
+pool is still closed or already open for a later cycle. A released thread keeps its `busy` bit
+until its slot is entered again, so no fork of a later cycle recruits it, and it returns to the
+host normally. A thread joins a cycle only by calling `pomp_enter_pool` after that cycle's open
+(S6, S24).
 
 ### Supported scenarios
 
@@ -321,7 +330,7 @@ open; enter; run; close; open; enter; run; ...   (no wait in between)
 Workers of the previous cycle that have not left yet are never recruited, because their
 `busy` bit stays set. A host thread entering again to a slot whose previous pool thread is still
 leaving waits, in its own thread, for that pool thread to finish. Regions in the new cycle use
-whoever has arrived.
+whoever has arrived. S24 covers workers that are still in a team when the next cycle opens.
 
 **S7. Close while every worker sleeps** (`sleepers`, run with `POMP_SPIN=0`).
 
@@ -331,7 +340,7 @@ returns. The leader pays one post.
 **S8. Misuse** (`errors`).
 
 - Slot 0 or a slot `>= limit`: `POMP_ERR_SLOT`.
-- A slot held by a pool thread that has not been released: `POMP_ERR_SLOT`.
+- A slot held by a pool thread of the open cycle: `POMP_ERR_SLOT`.
 - Enter, close, open or wait from inside a parallel region: `POMP_ERR_STATE`. The same
   holds from a pool thread, which is always inside pomp.
 - An open while open: `POMP_ERR_OPEN`, with the limit returned. An open with a fallback out of
@@ -423,8 +432,13 @@ without `OMP_THREAD_LIMIT`).
 `OMP_NUM_THREADS`, set by calls, gives the limit by rule 2: the queries report it before the
 open and follow each change (two levels, one active level, one level), and the first open fixes
 it, ignoring its fallback. `pomp_open_pool_and_create_pthreads` then starts the pool's
-threads; a second call, or a `pomp_open_pool`, gets `POMP_ERR_OPEN` and creates nothing. Every
-region has a full team. `pomp_close_pool_and_join_pthreads` joins the threads: the pool is
+threads and returns without waiting for them: a region run at once completes, on the threads
+that have entered. A second call, or a `pomp_open_pool`, gets `POMP_ERR_OPEN` and creates
+nothing. Once `pomp_pool_size()` is limit-1, every region has a full team. A cycle closed right
+after its open, before its threads arrive, has them return at once; reopened at once by
+another call, the previous threads are joined first, while the pool is closed. A host cycle
+opened right after the close may take late ones, which return at its close.
+`pomp_close_pool_and_join_pthreads` joins the threads: the pool is
 empty when it returns. It leaves a cycle opened by `pomp_open_pool` alone. Cycles of pomp's
 threads closed by `pomp_close_pool` instead are reopened, their released threads joined first.
 
@@ -434,6 +448,19 @@ The host sets `OMP_NUM_THREADS` to `k`, about half the limit, before the first o
 `k − 1` threads. As `k` alone would be the limit (rule 2), it lists `k,limit/k` with two
 active levels; no region nests. Every region has a full team of `k`; `omp_get_max_threads` returns `k`, and
 `omp_get_thread_limit` the limit.
+
+**S24. A close and the next open while a team runs** (`adopt`).
+
+```
+open A; enter; another host thread forks a team of all of them; close A; open B;
+B's threads enter the same slots; the team ends
+```
+
+The team's workers belong to cycle A. While the team runs, B's threads wait in
+`pomp_enter_pool` for the slots, the pool size stays that of A, and B's regions run on their
+leader alone. When the team ends, its leader releases A's workers, as cycle B is not theirs:
+they return `POMP_OK` to the host, and joining them does not hang. B's threads then enter, and
+B's regions get full teams of them.
 
 ### Rules for the host
 
@@ -506,7 +533,7 @@ is the number of those workers that are asleep rather than spinning:
 | `__kmpc_for_static_fini` | each thread | O(1) | Empty |
 | `__kmpc_barrier`, central (small teams) | each thread | O(1) per thread, O(T) contention on one counter | The last arriving thread bumps the epoch and loads `sleepers`; the others spin on the epoch |
 | `__kmpc_barrier`, tree (s390x, T ≥ 5) | each thread | O(1) per thread, **O(log₄ T)** depth, no contended line | Gather up a 4-ary tree, release down it; one load of `sleepers` per notify |
-| `__kmpc_fork_call`: join | leader | **O(T) plain loads**, one per member's done flag, which overlap; then one atomic AND on `busy` and one load of the pool's state | No shared counter. Each member also loads `sleepers` once after its done flag |
+| `__kmpc_fork_call`: join | leader | **O(T) plain loads**, one per member's done flag, which overlap; then one load of the cycle word, one compare per worker, one atomic AND on `busy` and a second load of the word | No shared counter. Each member also loads `sleepers` once after its done flag |
 
 So, per region:
 
@@ -708,9 +735,34 @@ name another thread (see "Input checks" below). Every root reports gtid 0.
 idle worker in the pool. All slots start busy:
 - A pool thread clears its own bit when it arrives. No team includes it yet, so there is no race.
 - A leader recruits its whole team with one CAS (`busy |= pick`).
-- After the join, the leader returns the team with one atomic AND.
+- After the join, the leader returns the team with one atomic AND, except the workers of a
+  closed cycle, which it releases with their bits still set.
 - `pomp_close_pool` claims every idle bit the same way. Released slots stay busy until
   they are entered again.
+
+**The cycle word** (`PoolCycle`). One 64-bit word names a cycle and tells whether it is open:
+bits 63..1 hold the cycle number *n*, so that 2*n* is even, and bit 0, the open bit, is 1 from
+the cycle's open to its close. Cycle *n* is thus 2*n* + 1 while open and 2*n* once closed; 0 is
+cycle 0, closed: the pool has never been opened. The pool holds the word of the current cycle
+(the last opened). An open moves it from 2*n* to 2(*n* + 1) + 1, a close clears bit 0; both
+under one lock, so the word only grows, never takes a value twice, and two loads that return
+the same value saw no open or close in between. A pool thread records the word it entered
+under, on its wake-up line: always odd, it names the thread's cycle. The thread belongs to the
+open cycle iff its word equals the pool's; once the pool's open bit is clear, no thread does.
+Every thread that clears a `busy` bit (an entering thread, a leader returning its team) records
+or checks the cycle first, and reloads the pool's word after the clear: if it changed, a close
+may have missed the idle bit, so it takes back what is still idle. The close stores the word
+before it reads `busy`, so one of the two sees the other. Hence the invariant: **an idle pool
+thread always belongs to the open cycle**: a thread whose cycle has closed is never idle again.
+
+A thread joins whichever cycle is open when it arrives in `pomp_enter_pool`; the pthreads of
+`pomp_open_pool_and_create_pthreads` enter the same way. So a thread started for one cycle
+that arrives after its close returns `POMP_ERR_CLOSED`, or, if another owner has opened a new
+cycle by then, serves that one. This matters only with two owners in one process, each opening
+and closing cycles: the late thread then takes a slot of the new owner's, whose own thread for
+that slot gets `POMP_ERR_SLOT`, and it returns to its creator at the new cycle's close. Nothing
+waits for it in the meantime but its creator's join, if any. With one owner, the late thread
+finds the pool closed.
 
 **Descriptors, allocated at the first open.** The first open allocates two arrays with
 `calloc`, for the thread limit, once per process, and never frees them, as the static arrays
@@ -731,7 +783,7 @@ waker that claimed a previous occupant's sleeping bit may still hold its mutex.
 Until the first open, there are no pool descriptors, and the pool is closed: regions run on
 their root alone, as serialized regions. The allocation publishes the arrays with a release
 store of their size, and every path that reads them first loads that size with acquire, or the
-pool's state, which the open stores after it: a fork recruits only once it has seen the pool
+pool's cycle word, which the open stores after it: a fork recruits only once it has seen the pool
 open.
 
 The limit is set before the first open allocates, and never changes after; an open and a close
@@ -782,8 +834,9 @@ A team descriptor holds:
    thread's preferred set.
 5. Write the descriptor, with the workers mask. Then set each member's `team` and `tid`, and
    bump its `go` epoch.
-6. Run as tid 0, and join: wait for each member's `done` flag. Then clear the team's bits, and
-   if the pool was closed meanwhile, release the workers.
+6. Run as tid 0, and join: wait for each member's `done` flag. Then release the workers that do
+   not belong to the open cycle (all of them if the pool is closed), and clear the bits of the
+   others. If the cycle word changed meanwhile, take back those still idle and release them.
 
 **Two levels.** When a level-1 team forks with `OMP_MAX_ACTIVE_LEVELS=2`, the leader splits the
 remaining idle workers into one contiguous group per member, and stores each group in that
@@ -810,10 +863,11 @@ The worker treats a post only as "re-check", never as "run". A post can be stale
 clear the bit of a later sleep than the one it meant to end. An earlier version that treated a
 post as "run" hung under the 8-thread fork benchmark; the re-check loop fixes it.
 
-**Close.** `pomp_close_pool` closes the gate, claims the idle workers in `busy`, ORs them into
-`released`, and returns; it posts once only if all of them sleep. Workers in a team at that
-moment are not idle. Their leader claims and releases them the same way once it returns them
-after the join.
+**Close.** `pomp_close_pool` clears the open bit of the cycle word, claims the idle workers in
+`busy`, ORs them into `released`, and returns; it posts once only if all of them sleep. Workers
+in a team at that moment are not idle. Their leader releases them the same way once it returns
+them after the join, as they belong to a closed cycle, whether or not the pool is open again by
+then.
 
 A released worker leaves in this order:
 1. It sets its slot to LEAVING and clears its `released` bit.
@@ -827,13 +881,17 @@ worker.
 
 **Entry and the gate.** A pool thread first checks its own state: it is refused if no limit is
 set yet, if the slot is out of range, or if the thread is inside pomp. It then takes its slot
-(FREE to IN_POOL; if the slot is LEAVING it yields until FREE), resets its descriptor, and
-clears its `busy` bit. Only then does it read the pool's state. The close writes the state
-before it reads `busy`. With sequentially consistent accesses, either the pool thread sees the gate closed
-or the close sees the cleared bit. If the pool thread sees it closed, it sets its bit back with
-an atomic OR. If the bit was still clear, nobody claimed the slot, and the pool thread backs out
-with `POMP_ERR_CLOSED`. Otherwise a close (or a fork after a new open) claimed it in between,
-and it serves as an ordinary worker.
+(FREE to IN_POOL). If another thread holds it, the entry is refused with `POMP_ERR_SLOT` when
+that thread belongs to the open cycle and is not released; otherwise the holder is leaving, or
+will leave when its team ends, and the entry yields until the slot is FREE. It then resets its
+descriptor, loads the cycle word (backing out with `POMP_ERR_CLOSED` if the open bit is clear),
+records it, clears its `busy` bit, and loads the word again. The close writes the word before it
+reads `busy`. With sequentially consistent accesses, either the pool thread sees the word change
+or the close sees the cleared bit. If the word changed, the pool thread sets its bit back with
+an atomic OR. If the bit was still clear, nobody claimed the slot, and the pool thread tries
+again with the word as it is: it backs out if the pool is closed, or joins the cycle open by
+then. Otherwise a close or a fork claimed it in between, and it serves as an ordinary worker: a
+close released it, and a fork's join releases it, as it belongs to a closed cycle.
 
 **Per-member sync words.** Each thread has three sync words: `done` (the join), and `arrive`
 and `release` (the tree barrier). Only members other than the leader use theirs: a leader

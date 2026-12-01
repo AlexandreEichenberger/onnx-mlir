@@ -138,8 +138,9 @@ extern "C" {
 // POMP_ERR_NOMEM: the first open cannot allocate pomp's descriptors; the pool
 // stays closed, its fallback is not kept, and a later open may try again.
 // POMP_ERR_STATE: called from a pool thread or inside a parallel region.
-// Does not wait for anything: threads of the previous cycle still leaving are
-// never used.
+// Does not wait for anything. A pool thread serves only the cycle it entered
+// in: threads of an earlier cycle, still leaving or still in a team, are
+// never recruited by this one, and leave once their team ends.
 int pomp_open_pool(int fallback_limit, int *limit);
 
 // The thread limit by the rule above: the fixed one once the pool has been
@@ -154,17 +155,19 @@ int pomp_get_thread_limit(void);
 // the pool is open, the call returns only once pomp_close_pool releases the
 // thread, with POMP_OK. It returns at once with POMP_ERR_CLOSED if the pool is
 // closed (including while no thread limit is set), with POMP_ERR_SLOT if
-// another thread is in the pool as `slot`, and with POMP_ERR_STATE from inside
-// a parallel region. If the previous thread of `slot` was released but has not
-// left yet, the call waits for it to leave. A thread may enter again after it
-// returns, as the same slot or another one, and may also run parallel regions
-// itself, before and after.
+// another thread is in the pool as `slot` for the open cycle, and with
+// POMP_ERR_STATE from inside a parallel region. If the previous thread of
+// `slot` belongs to an earlier cycle, the call waits until it has left: it
+// leaves when released, by the close if idle, else when its team ends. A
+// thread may enter again after it returns, as the same slot or another one,
+// and may also run parallel regions itself, before and after.
 int pomp_enter_pool(int slot);
 
 // Close the pool and release every thread in it; return at once, without
 // waiting for them (see pomp_wait_pool_empty). Must be called by a thread
 // that is not in the pool, outside of any parallel region (POMP_ERR_STATE).
-// Threads in a team when it is called are released when that team ends.
+// Threads in a team when it is called are released when that team ends, also
+// if the pool is opened again meanwhile.
 // Until the next pomp_open_pool, pomp_enter_pool returns POMP_ERR_CLOSED and
 // parallel regions run on their initial thread alone. Each released thread
 // returns from pomp_enter_pool as soon as it notices; sleeping ones are woken
@@ -178,10 +181,16 @@ int pomp_wait_pool_empty(void);
 
 // A pool of pomp's own threads, for hosts that need no say in them (C, C++,
 // Python): open the pool as pomp_open_pool does, then create `*limit` - 1
-// pthreads that enter it as slots 1..*limit-1, and wait until they are in.
+// pthreads that enter it as slots 1..*limit-1, and return without waiting for
+// them: regions use those that have entered, so the first ones may run on
+// fewer threads (pomp_pool_size tells). A host that wants a full team from
+// its first region waits until pomp_pool_size() is `*limit` - 1. The threads
+// enter as a host's do (pomp_enter_pool): one that arrives once the cycle has
+// closed returns at once, or serves the next cycle if one is open by then.
 // Returns as pomp_open_pool: POMP_OK when this call opened the pool and
-// started its threads (some may be missing if pthread_create failed;
-// pomp_pool_size tells); POMP_ERR_OPEN when the pool is already open (by
+// started its threads (some may be missing if pthread_create failed);
+// POMP_ERR_STATE from a pool thread or inside a parallel region;
+// POMP_ERR_OPEN when the pool is already open (by
 // another host, or by an earlier call of this one): nothing is created, and the
 // pool is used as is. A Java host lends Java threads instead, with
 // pomp_open_pool and pomp_enter_pool: on z/OS only those are zIIP-eligible.
