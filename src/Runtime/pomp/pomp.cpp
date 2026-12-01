@@ -35,6 +35,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "pomp.h"
+// Declares the omp_* queries below: checks their signatures.
+#include "include/omp.h"
 
 #include <pthread.h>
 #include <sched.h>

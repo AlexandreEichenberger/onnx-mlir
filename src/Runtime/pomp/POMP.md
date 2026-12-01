@@ -11,6 +11,15 @@ It targets z/OS, where the host owns the threads, and is developed and tested on
 macOS. Its interface, `pomp.h`, is C. Its implementation, `pomp.cpp`, is C++17 that needs exactly
 what a C library needs, the C library and pthreads; see "Language" below.
 
+**Building with pomp needs no OpenMP from LLVM.** LLVM's libomp needs an LLVM built with the
+`openmp` runtime (`-DLLVM_ENABLE_RUNTIMES=openmp`), whose `omp.h` onnx-mlir detects. With
+`-DONNX_MLIR_USE_POMP=ON`, onnx-mlir's OpenMP support is on whether or not LLVM has it: models
+call only the `__kmpc_*` entry points that MLIR's OpenMP lowering emits, and C code compiled with
+`-fopenmp` (zDNNx with `ZDNNX_WITH_OMP`, pomp's tests) includes pomp's own `include/omp.h`,
+which declares the `omp_*` functions pomp implements. That C code must be compiled by clang:
+pomp implements clang's `__kmpc_*` calls, not GCC's `GOMP_*` ones, and the configuration fails
+for zDNNx with OpenMP and another C compiler.
+
 ## Supported subset
 
 | Entry point | Notes |
@@ -22,6 +31,7 @@ what a C library needs, the C library and pthreads; see "Language" below.
 | `__kmpc_serialized_parallel`, `__kmpc_end_serialized_parallel` | From `if(false)`; a team of 1. Like a fork, it makes a host thread a root (S9) |
 | `__kmpc_barrier` | Central counter for small teams, 4-ary tree for large ones; long waits sleep |
 | `__kmpc_for_static_init_{4,4u,8,8u}`, `__kmpc_for_static_fini` | `schedule(static)` and `schedule(static, chunk)`. Results identical to libomp's "balanced" default |
+| `__kmpc_critical`, `__kmpc_critical_with_hint`, `__kmpc_end_critical` | `#pragma omp critical`, named or not. One lock per name for every thread of the process, in a region or not, in a team or not; the hint is accepted and ignored. Entering a critical again from inside the same one, or ending one not held, aborts. See "Critical sections" in "Design" |
 | `omp_get_thread_num`, `omp_get_num_threads`, `omp_get_level`, `omp_get_active_level`, `omp_in_parallel`, `omp_get_max_threads`, `omp_get_thread_limit`, `omp_get_max_active_levels` | Queries only. While no thread limit is known, `omp_get_max_threads` and `omp_get_thread_limit` return 1 |
 
 **Argument limit.** `__kmpc_fork_call` passes the outlined function at most 16 shared arguments,
@@ -41,7 +51,7 @@ deeper ones are only counted. Real programs nest two or three levels; only unbou
 through parallel regions gets near the limit.
 
 Not supported, and absent from the archive so that their use fails at link time: reductions
-(`__kmpc_reduce*`), critical, atomic, single and master, tasks, dynamic and guided schedules,
+(`__kmpc_reduce*`), atomic, single and master, tasks, dynamic and guided schedules,
 ordered, threadprivate, locks, cancellation, affinity, OMPT and offload. A static schedule kind
 other than the two above aborts at run time.
 
@@ -984,6 +994,23 @@ stays shared, and no system call. These are the wakers:
   their `release`;
 - each member wakes the leader after its `done`.
 
+**Critical sections.** The compiler gives each critical name one 32-byte, zeroed, 8-aligned
+variable with common linkage (`.gomp_critical_user_<name>.var`; an unnamed critical has an
+empty name), so every object file that names it shares it. The lock lives in those bytes, with
+zero as its free state: no set-up at first use, and no allocation. A critical binds to every
+thread of the program, not to a team, and many of those threads have no pomp descriptor, so the
+lock uses no slot, descriptor nor gtid: its holder is known by `pthread_self()`, which lets pomp
+abort on a critical entered again by its holder (a deadlock otherwise) or ended by another
+thread. It is a three-state mutex (free, held, contended): an entry tries one compare-and-swap,
+then spins for `POMP_SPIN` (under `auto`, its ceiling, as the thread may have no descriptor to
+keep an adaptive spin in), then sleeps; a release that finds it contended wakes the sleepers.
+Sleepers wait on one of 64 condition variables shared by all locks, picked by the lock's
+address, so a release wakes every sleeper of its bucket. It is not fair: whichever thread's
+compare-and-swap comes first enters. Without contention, an entry is one compare-and-swap and a
+release one exchange (plus the stores of the holder), and neither initializes pomp. libomp stores a tag or a pointer in the same
+bytes at first use, so code compiled against pomp cannot share critical names with code running
+under libomp in the same process.
+
 **Nesting.** Each thread keeps a region stack of 8 entries. Members of a team start at the
 leader's depth and active level, which the team records, so nesting continues across threads.
 Regions nested more than 8 deep run inline and are only counted. For them, `omp_get_level`
@@ -1063,15 +1090,15 @@ Measured costs against libomp are in "Cost compared with libomp" in the example 
 
 ```sh
 clang++ -O2 -std=c++17 -nostdinc++ -fno-exceptions -fno-rtti -fno-threadsafe-statics -c pomp.cpp
-clang -O2 -fopenmp -DPOMP -c test/pomp_test.c && clang pomp_test.o pomp.o -o pomp_test
+clang -O2 -fopenmp -Iinclude -DPOMP -c test/pomp_test.c && clang pomp_test.o pomp.o -o pomp_test
 OMP_THREAD_LIMIT=8 ./pomp_test static
 clang -O2 test/pomp_host_test.c pomp.o -o pomp_host_test
 OMP_THREAD_LIMIT=8 ./pomp_host_test reuse
 ./pomp_host_test nolimit 100 8       # without OMP_THREAD_LIMIT: the limit comes from the open
 ```
 
-On macOS with Apple clang, use `-Xclang -fopenmp -I$(brew --prefix libomp)/include` for
-`-fopenmp`; no libomp is linked.
+`-Iinclude` takes pomp's `omp.h`, so no OpenMP runtime needs to be installed. On macOS with
+Apple clang, use `-Xclang -fopenmp` for `-fopenmp`; no libomp is linked.
 
 ## Tried and not kept: yielding while spinning, as libomp does
 

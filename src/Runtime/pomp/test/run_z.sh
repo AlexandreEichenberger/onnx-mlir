@@ -170,6 +170,7 @@ for L in 2 3 4 8 16 17; do
       E="env OMP_THREAD_LIMIT=$L POMP_SPIN=$S POMP_TREE_BARRIER=$TB"
       run $E "$T/pomp_test" stress $N
       run $E "$T/pomp_test" barriers $((N / 4))
+      run $E "$T/pomp_test" critical $((N / 4))
       run $E OMP_MAX_ACTIVE_LEVELS=2 "$T/pomp_test" stress $((N / 4))
       run $E OMP_MAX_ACTIVE_LEVELS=2 "$T/pomp_test" barriers2 $((N / 8))
       [ $L -ge 3 ] && run $E OMP_MAX_ACTIVE_LEVELS=2 "$T/pomp_test" lockstep $((N / 8))

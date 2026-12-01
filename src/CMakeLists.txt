@@ -4,15 +4,23 @@
 # Otherwise, continue with default onnx-mlir project
 choose_build_target()
 
-# Find OpenMP headers built by LLVM
+# OpenMP support (OMP_SUPPORTED): the OpenMP runtime, libompruntime.a, is
+# pomp when ONNX_MLIR_USE_POMP is on, else LLVM's libomp. pomp needs nothing
+# from LLVM's OpenMP and provides its own omp.h; libomp needs an LLVM built
+# with OpenMP, detected by the omp.h it installs into clang's headers.
+# OMP_INCLUDE_DIR is the directory of the omp.h to compile -fopenmp code with.
 find_path(OPENMP_INCLUDE_DIR
   NAMES omp.h
   HINTS
     ${LLVM_BUILD_BINARY_DIR}/lib/clang/*/include
   NO_DEFAULT_PATH
 )
-if(OPENMP_INCLUDE_DIR)
+if(ONNX_MLIR_USE_POMP)
   set(OMP_SUPPORTED ON)
+  set(OMP_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/Runtime/pomp/include)
+elseif(OPENMP_INCLUDE_DIR)
+  set(OMP_SUPPORTED ON)
+  set(OMP_INCLUDE_DIR ${OPENMP_INCLUDE_DIR})
 else()
   set(OMP_SUPPORTED OFF)
 endif()

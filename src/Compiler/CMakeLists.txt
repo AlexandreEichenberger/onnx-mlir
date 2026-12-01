@@ -255,14 +255,8 @@ if (ONNX_MLIR_ENABLE_JNI)
   add_dependencies(OMCompilerUtils jniruntime)
 endif()
 
-# Find OpenMP headers built by LLVM
-find_path(OPENMP_INCLUDE_DIR
-  NAMES omp.h
-  HINTS
-    ${LLVM_BUILD_BINARY_DIR}/lib/clang/*/include
-  NO_DEFAULT_PATH
-)
-if(OPENMP_INCLUDE_DIR)
+# The OpenMP runtime, if any (see OMP_SUPPORTED in src/CMakeLists.txt).
+if(OMP_SUPPORTED)
   add_dependencies(OMCompilerUtils ompruntime)
 endif()
 

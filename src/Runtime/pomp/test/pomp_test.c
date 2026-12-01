@@ -23,6 +23,9 @@
 //                OMP_MAX_ACTIVE_LEVELS=2)
 //   cycles     : open / enter / run / close, repeated (the per-inference
 //                pattern)
+//   critical   : `omp critical` excludes members of teams of every size and
+//                a host thread outside any region; the hinted form; two
+//                names do not exclude each other
 //   bench      : fork/join and barrier latency
 //   loop       : one parallel loop region on a small array; prints the region,
 //                the work of one thread's share alone, and their difference,
@@ -952,6 +955,94 @@ static void test_nestbench(long iters, int n1, int n2) {
 
 // With pomp built with -DPOMP_STATS: sleeps and wake-ups per region, over
 // the whole run (warm-up included).
+// -----------------------------------------------------------------------------
+// critical: one lock per name, for every thread of the process. Members of
+// teams of every size, and a host thread outside any region (with no pomp
+// descriptor), update a counter with a slow, plain read-modify-write inside
+// critical(crit): a lost update or two threads inside at once is "bad". The
+// hinted form (__kmpc_critical_with_hint) under another name. Then two names
+// do not exclude each other: tid 0 holds critical(a) until tid 1 has been
+// through critical(b).
+// -----------------------------------------------------------------------------
+
+static long crit_count, crit_bad;
+static int crit_inside, crit_stop;
+
+// Under critical(crit) only.
+static void crit_bump(void) {
+  if (__atomic_add_fetch(&crit_inside, 1, __ATOMIC_RELAXED) != 1)
+    __atomic_fetch_add(&crit_bad, 1, __ATOMIC_RELAXED);
+  long v = crit_count;
+  for (volatile int i = 0; i < 20; ++i)
+    ;
+  crit_count = v + 1;
+  __atomic_sub_fetch(&crit_inside, 1, __ATOMIC_RELAXED);
+}
+
+static void *crit_host(void *arg) {
+  long *n = (long *)arg;
+  while (!__atomic_load_n(&crit_stop, __ATOMIC_RELAXED)) {
+#pragma omp critical(crit)
+    crit_bump();
+    ++*n;
+  }
+  return NULL;
+}
+
+static void test_critical(long iters) {
+  long it, members = 0, host = 0, hinted = 0;
+  pthread_t h;
+  pthread_create(&h, NULL, crit_host, &host);
+  for (it = 0; it < iters; ++it) {
+    int nth = 1 + (int)(it % num_threads);
+#pragma omp parallel num_threads(nth)
+    {
+      if (omp_get_thread_num() == 0)
+        members += omp_get_num_threads();
+      for (int k = 0; k < 10; ++k) {
+#pragma omp critical(crit)
+        crit_bump();
+#pragma omp critical(hinted) hint(omp_sync_hint_contended)
+        hinted++;
+      }
+    }
+  }
+  __atomic_store_n(&crit_stop, 1, __ATOMIC_RELAXED);
+  pthread_join(h, NULL);
+  if (crit_count != 10 * members + host)
+    ++crit_bad;
+  if (hinted != 10 * members)
+    ++crit_bad;
+  // Two names: tid 0 waits inside critical(a), at most about a second, for
+  // tid 1 to pass critical(b).
+  for (it = 0; num_threads >= 2 && it < 100; ++it) {
+    int held = 0, passed = 0;
+#pragma omp parallel num_threads(2)
+    {
+      if (omp_get_num_threads() < 2) {
+        passed = 1; // A team of 1: nothing to test.
+      } else if (omp_get_thread_num() == 0) {
+#pragma omp critical(a)
+        {
+          __atomic_store_n(&held, 1, __ATOMIC_RELEASE);
+          double t0 = now();
+          while (!__atomic_load_n(&passed, __ATOMIC_ACQUIRE) && now() - t0 < 1)
+            ;
+        }
+      } else {
+        while (!__atomic_load_n(&held, __ATOMIC_ACQUIRE))
+          ;
+#pragma omp critical(b)
+        __atomic_store_n(&passed, 1, __ATOMIC_RELEASE);
+      }
+    }
+    if (!passed)
+      ++crit_bad;
+  }
+  printf("critical: %ld regions, %ld host entries, bad %ld\n", iters, host,
+      crit_bad);
+}
+
 static void print_stats(void) {
 #ifdef POMP
   unsigned long long c[7];
@@ -983,6 +1074,8 @@ int main(int argc, char **argv) {
     test_barriers2(n ? n : 5000);
   else if (!strcmp(test, "lockstep"))
     test_lockstep(n ? n : 5000);
+  else if (!strcmp(test, "critical"))
+    test_critical(n ? n : 20000);
   else if (!strcmp(test, "cycles"))
     test_cycles(n ? n : 1000);
   else if (!strcmp(test, "loop"))

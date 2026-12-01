@@ -36,6 +36,8 @@ cmake --build . -- ${MAKEFLAGS}
 cmake --build . --target check-mlir
 ```
 
+With `-DONNX_MLIR_USE_POMP=ON` for onnx-mlir (pomp, the pool-based OpenMP runtime in `src/Runtime/pomp`), LLVM's `openmp` runtime is not needed, and `-DLLVM_ENABLE_RUNTIMES="openmp"` may be dropped; see `src/Runtime/pomp/POMP.md`.
+
 On MacOS with M-chips, or if you have link errors about missing `___kmpc_atomic...` functions, building the additional `compiler-rt`  runtimes should solve the issue. 
 Namely, substitute the line below to the above `cmake` command.
 ```bash

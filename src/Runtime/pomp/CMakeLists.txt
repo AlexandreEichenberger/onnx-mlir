@@ -39,11 +39,11 @@ if(ONNX_MLIR_BUILD_TESTS)
   # The tests are C programs, linked with the C driver and without any C++
   # library: a C++ runtime symbol that pomp would need is a link error.
 
-  # The test needs OpenMP pragmas compiled by a clang that has omp.h.
+  # The test needs OpenMP pragmas compiled by clang, with pomp's omp.h.
   add_executable(pomp_test test/pomp_test.c)
   target_compile_options(pomp_test PRIVATE -fopenmp)
   target_compile_definitions(pomp_test PRIVATE POMP)
-  target_include_directories(pomp_test PRIVATE ${OPENMP_INCLUDE_DIR})
+  target_include_directories(pomp_test PRIVATE ${OMP_INCLUDE_DIR})
   target_link_libraries(pomp_test PRIVATE ompruntime)
   set_target_properties(pomp_test PROPERTIES
     LINKER_LANGUAGE C

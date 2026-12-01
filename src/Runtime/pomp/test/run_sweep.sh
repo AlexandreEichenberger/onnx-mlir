@@ -81,6 +81,7 @@ for v in tls key; do
         run $E OMP_MAX_ACTIVE_LEVELS=1 "$T/pomp_test" nested
         run $E "$T/pomp_test" stress $N
         run $E "$T/pomp_test" barriers $((N / 4))
+        run $E "$T/pomp_test" critical $((N / 4))
         run $E "$T/pomp_test" cycles 200
         # 2 active levels.
         run $A2 "$T/pomp_test" nested

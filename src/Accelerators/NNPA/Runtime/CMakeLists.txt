@@ -31,6 +31,11 @@ add_onnx_mlir_library(RuntimeNNPA STATIC
 
 if (ZDNNX_WITH_OMP)
   set(C_COMPILE_OPTIONS "-O3;-fopenmp")
+  # With pomp, omp_ops.c includes pomp's omp.h, which declares what pomp
+  # implements; LLVM's OpenMP may not be built.
+  if (ONNX_MLIR_USE_POMP)
+    target_include_directories(RuntimeNNPA PRIVATE ${OMP_INCLUDE_DIR})
+  endif()
 else()
   set(C_COMPILE_OPTIONS "-O3")
 endif()
