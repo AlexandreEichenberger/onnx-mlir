@@ -16,6 +16,7 @@
 #ifndef ONNX_MLIR_EXECUTION_SESSION_H
 #define ONNX_MLIR_EXECUTION_SESSION_H
 
+#include <atomic>
 #include <cassert>
 #include <memory>
 #include <string>
@@ -50,6 +51,10 @@ using queryEntryPointsFuncType = const char **(*)(int64_t *);
 using signatureFuncType = const char *(*)(const char *);
 using compilationInfoFuncType = const char *(*)(void);
 using printInstrumentationFuncType = void (*)(void);
+#ifdef OM_USE_POMP
+using pompOpenFuncType = int (*)(int, int *);
+using pompCloseAndJoinFuncType = int (*)(void);
+#endif
 using OMTensorUniquePtr = std::unique_ptr<OMTensor, decltype(&omTensorDestroy)>;
 
 /* ExecutionSession
@@ -181,16 +186,6 @@ protected:
   // Path to the .so file.
   std::string sharedLibPath = "";
 
-#ifdef OM_USE_POMP
-  // Pomp's pool of its own threads, in this model's library: opened at load
-  // when OMP_THREAD_LIMIT or OMP_NUM_THREADS is set, closed automatically
-  // before dlclose. If using pomp but not calling this, the model will simply
-  // run sequentially. Note that either this call is used, or the underlying
-  // pomp calls directly, but not both.
-  pompCloseAndJoinFuncType _pompCloseAndJoinFunc = nullptr;
-  void openPompPoolAndCreatePthreads();
-#endif
-
 protected:
   // Common implementation for both public run methods.
   OMTensorList *runImplementation(OMTensorList *input, bool useSignalHandler);
@@ -204,6 +199,20 @@ private:
   // and sets errno to the signal number. Note: This method can only be called
   // on POSIX systems (Linux, macOS, etc.)
   OMTensorList *runWithSignalHandler(OMTensorList *input);
+
+#ifdef OM_USE_POMP
+  // Pomp's pool of its own threads, in this model's library: opened at the
+  // first run when OMP_THREAD_LIMIT or OMP_NUM_THREADS is set, closed before
+  // dlclose. Not at load, so that a process that loads a model but runs it
+  // elsewhere, such as a server's parent that forks its workers, has no pool
+  // threads, and its children open their own. A host uses either this or the
+  // pomp calls directly, but not both.
+  pompOpenFuncType _pompOpenFunc = nullptr;
+  pompCloseAndJoinFuncType _pompCloseAndJoinFunc = nullptr;
+  std::atomic<bool> _pompOpenTried{false};
+  void loadPompFuncs();
+  void openPompPoolOnce();
+#endif
 };
 
 } // namespace onnx_mlir

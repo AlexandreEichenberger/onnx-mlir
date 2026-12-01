@@ -112,7 +112,7 @@ set_target_properties(OMExecutionSession
   POSITION_INDEPENDENT_CODE TRUE
   )
 # With pomp as the OpenMP runtime, the session opens pomp's pool of its own
-# threads (see ExecutionSession::openPompPoolAndCreatePthreads).
+# threads at the first run (see ExecutionSession::openPompPoolOnce).
 if(OMP_SUPPORTED AND ONNX_MLIR_USE_POMP)
   target_compile_definitions(OMExecutionSession PRIVATE OM_USE_POMP)
 endif()

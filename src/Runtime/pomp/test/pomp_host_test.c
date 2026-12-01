@@ -49,18 +49,23 @@
 //   adopt    : S24, a close and the next open while another host thread's
 //              team runs: its workers leave when it ends, and their slots
 //              are entered by the next cycle's threads
+//   fork     : S25, fork() before an open, with the pool open, and inside
+//              a region (the child aborts)
 //   latency  : leader time in release, and to the next region
 //
 //===----------------------------------------------------------------------===//
 
 #include <pthread.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "../pomp.h"
 
@@ -1465,6 +1470,91 @@ static void test_adopt(long cycles) {
   printf("adopt: %ld cycles, errors %ld\n", cycles, errors);
 }
 
+// -----------------------------------------------------------------------------
+// S25: fork(). Before any open, the child opens a pool as any process would.
+// After one, the child (only the forking thread) runs regions on one thread,
+// its opens are refused, and nothing of the parent's is joined or waited for;
+// also while another root's team runs. A fork inside a region aborts the
+// child; the parent's region completes. Children run under an alarm.
+// -----------------------------------------------------------------------------
+
+static atomic_int fork_stop, fork_tid;
+
+static void fork_busy_body(int32_t *gtid, int32_t *tid) {
+  (void)gtid;
+  (void)tid;
+}
+
+static void *fork_busy(void *arg) {
+  (void)arg;
+  while (!atomic_load(&fork_stop))
+    __kmpc_fork_call(NULL, 0, (void *)fork_busy_body);
+  return NULL;
+}
+
+// Fork; the child checks the pool it got. Return the child's wait status.
+static int fork_child(int opened) {
+  int st = 0, n = 0;
+  fflush(stdout);
+  fflush(stderr);
+  pid_t pid = fork();
+  if (pid == 0) {
+    alarm(20);
+    errors = 0;
+    CHECK(run_region() == 1 && pomp_pool_size() == 0);
+    CHECK(pomp_close_pool_and_join_pthreads() == POMP_OK);
+    CHECK(pomp_wait_pool_empty() == POMP_OK);
+    int rc = pomp_open_pool_and_create_pthreads(0, &n);
+    CHECK(rc == (opened ? POMP_ERR_STATE : POMP_OK));
+    if (rc == POMP_OK) {
+      wait_pool_size(limit - 1);
+      CHECK(run_region() == limit);
+      CHECK(pomp_close_pool_and_join_pthreads() == POMP_OK);
+    }
+    _exit(errors ? 1 : 0);
+  }
+  waitpid(pid, &st, 0);
+  return st;
+}
+
+static void fork_region_body(int32_t *gtid, int32_t *tid) {
+  int st = 0;
+  (void)gtid;
+  if (*tid != atomic_load(&fork_tid))
+    return;
+  pid_t pid = fork();
+  if (pid == 0)
+    _exit(0); // Not reached: pomp aborts the child.
+  waitpid(pid, &st, 0);
+  CHECK(WIFSIGNALED(st) && WTERMSIG(st) == SIGABRT);
+}
+
+static void test_fork(long cycles) {
+  int n = 0;
+  pthread_t busy;
+  CHECK(fork_child(0) == 0);
+  CHECK(pomp_open_pool_and_create_pthreads(0, &n) == POMP_OK && n == limit);
+  wait_pool_size(limit - 1);
+  for (long c = 0; c < cycles; ++c) {
+    CHECK(fork_child(1) == 0);
+    CHECK(run_region() == limit);
+  }
+  atomic_store(&fork_stop, 0);
+  pthread_create(&busy, NULL, fork_busy, NULL);
+  for (long c = 0; c < cycles; ++c)
+    CHECK(fork_child(1) == 0);
+  atomic_store(&fork_stop, 1);
+  pthread_join(busy, NULL);
+  for (int t = 0; t < 2 && t < limit; ++t) {
+    atomic_store(&fork_tid, t);
+    CHECK(run_region() == limit); // Settle the pool's threads.
+    __kmpc_fork_call(NULL, 0, (void *)fork_region_body);
+  }
+  CHECK(run_region() == limit);
+  CHECK(pomp_close_pool_and_join_pthreads() == POMP_OK);
+  printf("fork: %ld cycles, limit %d, errors %ld\n", cycles, limit, errors);
+}
+
 int main(int argc, char **argv) {
   const char *test = argc > 1 ? argv[1] : "reuse";
   long n = argc > 2 ? atol(argv[2]) : 200;
@@ -1541,6 +1631,8 @@ int main(int argc, char **argv) {
     test_openrace(n);
   else if (!strcmp(test, "adopt"))
     test_adopt(n);
+  else if (!strcmp(test, "fork"))
+    test_fork(n);
   else {
     fprintf(stderr, "unknown test %s\n", test);
     return 1;

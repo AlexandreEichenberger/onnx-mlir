@@ -98,7 +98,8 @@ public:
   void acquire() {
     uintptr_t me = criticalToken();
     uint32_t expected = kFree;
-    if (!state_.compareExchange(expected, kHeld, Order::Acquire, Order::Relaxed))
+    if (!state_.compareExchange(
+            expected, kHeld, Order::Acquire, Order::Relaxed))
       acquireSlow(me);
     owner_.store(me, Order::Relaxed);
   }

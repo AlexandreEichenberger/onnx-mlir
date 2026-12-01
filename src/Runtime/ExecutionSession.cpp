@@ -223,7 +223,7 @@ void ExecutionSession::loadModel(const std::string &sharedLibPath,
   }
 
 #ifdef OM_USE_POMP
-  openPompPoolAndCreatePthreads();
+  loadPompFuncs();
 #endif
 
   // Successful completion of initialization.
@@ -246,24 +246,30 @@ void ExecutionSession::loadModel(const std::string &sharedLibPath,
 }
 
 #ifdef OM_USE_POMP
-// With pomp as the OpenMP runtime, a pool is opened only by a host. Lend it
-// pomp's own threads if the user asked for threads (OMP_THREAD_LIMIT or
-// OMP_NUM_THREADS; pomp derives the limit from them). The model's library
-// has pomp only if compiled with --parallel; otherwise, nothing to do.
-void ExecutionSession::openPompPoolAndCreatePthreads() {
-  using openFuncType = int (*)(int, int *);
-  auto openAndCreate = reinterpret_cast<openFuncType>(
+// With pomp as the OpenMP runtime, a pool is opened only by a host. The
+// model's library has pomp only if compiled with --parallel; otherwise, there
+// is nothing to do.
+void ExecutionSession::loadPompFuncs() {
+  _pompOpenFunc = reinterpret_cast<pompOpenFuncType>(
       dlsym(_sharedLibraryHandle, "pomp_open_pool_and_create_pthreads"));
   _pompCloseAndJoinFunc = reinterpret_cast<pompCloseAndJoinFuncType>(
       dlsym(_sharedLibraryHandle, "pomp_close_pool_and_join_pthreads"));
-  if (!openAndCreate || !_pompCloseAndJoinFunc) {
+  if (!_pompOpenFunc || !_pompCloseAndJoinFunc) {
+    _pompOpenFunc = nullptr;
     _pompCloseAndJoinFunc = nullptr;
-    return;
   }
+}
+
+// At the first run: lend pomp's own threads if the user asked for threads
+// (OMP_THREAD_LIMIT or OMP_NUM_THREADS; pomp derives the limit from them).
+void ExecutionSession::openPompPoolOnce() {
+  if (!_pompOpenFunc || _pompOpenTried.load(std::memory_order_relaxed) ||
+      _pompOpenTried.exchange(true))
+    return;
   if (!std::getenv("OMP_THREAD_LIMIT") && !std::getenv("OMP_NUM_THREADS"))
     return;
   int limit = 0;
-  openAndCreate(/*fallback_limit=*/0, &limit);
+  _pompOpenFunc(/*fallback_limit=*/0, &limit);
 }
 #endif
 
@@ -385,6 +391,9 @@ std::vector<OMTensorUniquePtr> ExecutionSession::run(
     throw ExecutionSessionException(
         "Must set an entry point (e.g. run_main_graph) before calling run "
         "function.");
+#ifdef OM_USE_POMP
+  openPompPoolOnce();
+#endif
 
   std::vector<OMTensor *> omts;
   for (const auto &inOmt : ins)
@@ -436,6 +445,9 @@ OMTensorList *ExecutionSession::runImplementation(
     throw ExecutionSessionException(
         "Must set an entry point (e.g. run_main_graph) before calling run "
         "function.");
+#ifdef OM_USE_POMP
+  openPompPoolOnce();
+#endif
 
   OMTensorList *output;
 #if defined(_WIN32)

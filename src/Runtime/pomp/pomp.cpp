@@ -46,6 +46,17 @@
 #include <strings.h>
 #include <time.h>
 
+// The fork() handler (see "fork()" in pompPool.inc): on, but on z/OS. Elsewhere
+// than glibc it pins this library, with dladdr and dlopen.
+#if !defined(POMP_ATFORK) && defined(__MVS__)
+#define POMP_ATFORK 0
+#elif !defined(POMP_ATFORK)
+#define POMP_ATFORK 1
+#endif
+#if POMP_ATFORK && !defined(__GLIBC__)
+#include <dlfcn.h>
+#endif
+
 namespace {
 
 // -----------------------------------------------------------------------------

@@ -462,6 +462,25 @@ leader alone. When the team ends, its leader releases A's workers, as cycle B is
 they return `POMP_OK` to the host, and joining them does not hang. B's threads then enter, and
 B's regions get full teams of them.
 
+**S25. `fork()`** (`fork`).
+
+A child gets only the forking thread, and a copy of the pool: left as is, it would wait at its
+first join for the parent's pool threads, and `pomp_close_pool_and_join_pthreads` would join
+them. So the first open registers a `pthread_atfork` handler, once per process, that runs only in
+the child: it closes the pool and forgets its threads. The child's regions then run on one
+thread, the first with a warning, its opens return `POMP_ERR_STATE`, and closing, joining and
+waiting return at once. A child that is to use threads loads its model after the fork, or is
+spawned. A process that never opened a pool registers nothing, and its children open pools as
+any process does: `ExecutionSession` therefore opens its pool at the first run, not at load, so
+that a parent that only loads a model (a server that forks its workers) leaves its children
+free. A fork from a pool thread or from inside a region aborts the child; the parent goes on.
+
+The handler is code of the library that contains pomp, usually a model's `.so`. glibc drops it
+when the library is unloaded; macOS does not, so on other systems pomp first pins its library
+(`RTLD_NODELETE`), or registers nothing if it cannot. On macOS a model's `.so` thus stays loaded
+after its first open, and a child forked after its session is gone still runs on one thread.
+`-DPOMP_ATFORK=0` leaves the handler out; it is the default on z/OS, where the host is a JVM.
+
 ### Rules for the host
 
 1. **One owner per cycle.** The caller whose `pomp_open_pool` returned `POMP_OK` starts the
@@ -483,6 +502,9 @@ B's regions get full teams of them.
    region gets those that are idle, so with several roots each gets fewer.
 6. Never call `pomp_enter_pool`, `pomp_close_pool`, `pomp_open_pool` or
    `pomp_wait_pool_empty` from inside a parallel region; they return `POMP_ERR_STATE`.
+7. **A child forked after an open runs on one thread** (S25). Open pools only in the process
+   that runs inference; with Python's `multiprocessing`, build sessions in the workers, or use
+   spawn. Never fork from a pool thread or inside a region.
 
 ## Example: the calls of one parallel loop, and what each costs
 
@@ -1030,6 +1052,7 @@ entering the pool standing in for the host) and libomp, so their outputs can be 
 | `pomp_test cycles N` | Enter, run 10 regions, close: the per-inference pattern | 20000 cycles, no errors; about 200 µs per cycle at limit 8, mostly `pthread_create`/`join` in the test host |
 | `pomp_test bench`, `loop`, `nestbench N n1 n2` | Timings: empty fork/join and barrier; one loop region; an outer team of n1 whose members each fork n2 threads for a loop. `POMP_TEST_CPUS` pins thread t to the t-th CPU listed, for pomp and libomp alike | See `test/run_z.sh`, which runs them against libomp |
 | `pomp_host_test <scenario>` | Host protocol scenarios S1–S23 above, and `latency` (leader time in `pomp_close_pool`) | All pass at limits 2, 3, 4, 8 and 16, `POMP_SPIN` 0 and `auto`, both barrier kinds, both thread-slot variants (774 runs); `latepost` also 3000 cycles at limits 2 to 16; no ThreadSanitizer reports. Limit 1 is not a supported test configuration: `late` and `swap` assume a slot 1 exists |
+| `pomp_host_test fork` | S25: a child forked before any open (full teams), with the pool open (idle, and with another root's team running): one thread, open refused, no join; a fork inside a region by the leader and a worker aborts the child | No errors at limits 2, 3, 8 and 16, `POMP_SPIN` 0 and `auto`, both barrier kinds, both thread-slot variants (macOS arm64). With `-DPOMP_ATFORK=0` the child hangs, or aborts in the join |
 | `pomp_irbuilder_test` | Code from `-fopenmp-enable-irbuilder`, the OpenMPIRBuilder path MLIR uses, which calls `__kmpc_global_thread_num` on workers | Correct at limits 1, 4, 18; also with `POMP_USE_PTHREAD_KEY` |
 | `test/run_sweep.sh` | Builds both thread-slot variants and runs the tests above (except the timings) at limits 1 to 64, `POMP_TREE_BARRIER` 2, 5 and 65, `POMP_SPIN` 0 and 200000 (µs since the change; the 3228 runs below were with iterations); at 1 active level, and at 2 (`barriers2`, `lockstep`, `nested`, `nestbench` shapes 2x2 to 8x8, host `nest` and `steal`) | 3228 runs, no failures |
 | ThreadSanitizer | `static`, `nested` (both nesting modes), `stress`, `barriers`, `cycles`, and all of `pomp_host_test`, with both barrier kinds and `POMP_SPIN` 0 and 30 (iterations, before it became µs) | No reports |
