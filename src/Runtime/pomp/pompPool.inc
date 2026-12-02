@@ -668,7 +668,9 @@ int Pool::closeAndJoinPthreads() {
 // For hosts that never call pomp, as ExecutionSession (C++, Python): at the
 // first region of a process in which no host has opened a pool, pomp opens one
 // of its own pthreads, as openAndCreatePthreads does, if OMP_THREAD_LIMIT or
-// OMP_NUM_THREADS gives a limit; without one, regions stay on one thread. Once
+// OMP_NUM_THREADS gives a limit; without one, regions stay on one thread. It
+// waits up to 10 ms for those threads to enter, so that the first region gets
+// them; any later join the next regions. Once
 // per process: after a host's close, or in a child forked after an open, it
 // does nothing. A host that opens before its first region, as Java does with
 // OMPool.start, is never affected; one that opens after finds the pool open
@@ -678,6 +680,8 @@ int Pool::closeAndJoinPthreads() {
 // -----------------------------------------------------------------------------
 
 #if POMP_AUTO_OPEN
+constexpr uint64_t kAutoOpenWaitUs = 10000; // 10 ms.
+
 void Pool::autoOpen() {
   // Not from a pool thread nor inside a region (none exists before the first
   // open, but a serialized one).
@@ -687,7 +691,13 @@ void Pool::autoOpen() {
   if (!settings.limitToFix(0))
     return; // No limit asked for: one thread, as before any open.
   int limit = 0;
-  openAndCreatePthreads(/*fallback=*/0, &limit);
+  if (openAndCreatePthreads(/*fallback=*/0, &limit) != POMP_OK)
+    return;
+  // Let the first region have its threads: wait until they have all entered,
+  // at most kAutoOpenWaitUs. Those later join the next regions.
+  uint64_t t0 = nowUs();
+  while (size() < limit - 1 && nowUs() - t0 < kAutoOpenWaitUs)
+    sched_yield();
 }
 
 void Pool::autoClose() {

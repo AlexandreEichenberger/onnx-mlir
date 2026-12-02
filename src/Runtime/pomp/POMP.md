@@ -502,9 +502,10 @@ torch-onnxmlir. At the first parallel region of a process in which no host has o
 pomp opens one and lends it its own pthreads, as `pomp_open_pool_and_create_pthreads` does, if
 `OMP_THREAD_LIMIT` or `OMP_NUM_THREADS` gives a limit. Without one, regions stay on one thread:
 a pool's threads are a host's choice, so pomp creates none unless asked. It happens once per
-process: not after a host's close, nor in a child forked after an open (S25). The first region
-runs with the threads that have entered by then; the next ones get every thread that has
-entered since (a team's cached choice of workers is kept only when it got all it asked for). A
+process: not after a host's close, nor in a child forked after an open (S25). The open waits up
+to 10 ms for those threads to enter, so that the first region gets them all; on a busy machine,
+one that enters later joins the next regions (a team's cached choice of workers is kept only
+when it got all it asked for). A
 host that opens before its first region, as Java does with `OMPool.start`, is never affected;
 one that opens after finds the pool open (`POMP_ERR_OPEN`) and uses it. When the library is
 unloaded, or the process exits, a destructor closes the pool and joins its threads, which run
@@ -1102,7 +1103,7 @@ entering the pool standing in for the host) and libomp, so their outputs can be 
 | `pomp_test bench`, `loop`, `nestbench N n1 n2` | Timings: empty fork/join and barrier; one loop region; an outer team of n1 whose members each fork n2 threads for a loop. `POMP_TEST_CPUS` pins thread t to the t-th CPU listed, for pomp and libomp alike | See `test/run_z.sh`, which runs them against libomp |
 | `pomp_host_test <scenario>` | Host protocol scenarios S1–S23 above, and `latency` (leader time in `pomp_close_pool`) | All pass at limits 2, 3, 4, 8 and 16, `POMP_SPIN` 0 and `auto`, both barrier kinds, both thread-slot variants (774 runs); `latepost` also 3000 cycles at limits 2 to 16; no ThreadSanitizer reports. Limit 1 is not a supported test configuration: `late` and `swap` assume a slot 1 exists |
 | `pomp_host_test fork` | S25: a child forked before any open (full teams), with the pool open (idle, and with another root's team running): one thread, open refused, no join; a fork inside a region by the leader and a worker aborts the child | No errors at limits 2, 3, 8 and 16, `POMP_SPIN` 0 and `auto`, both barrier kinds, both thread-slot variants (macOS arm64). With `-DPOMP_ATFORK=0` the child hangs, or aborts in the join |
-| `pomp_host_test auto` | S26, with pomp built with `POMP_AUTO_OPEN=1`: the first region opens the pool, later ones get full teams, host opens find it open, a forked child stays on one thread; without a limit, one thread and no pool; with `exit`, the process exits while another thread's team runs | No errors at limits 2, 4, 8 and 16, and with `OMP_NUM_THREADS=4` alone (macOS arm64); the exit inside a team returns |
+| `pomp_host_test auto` | S26, with pomp built with `POMP_AUTO_OPEN=1`: the first region opens the pool, later ones get full teams, host opens find it open, a forked child stays on one thread; without a limit, one thread and no pool; with `exit`, the process exits while another thread's team runs | No errors at limits 2, 4, 8, 16 and 18, and with `OMP_NUM_THREADS=4` alone (macOS arm64); the first region has a full team in every run; the exit inside a team returns |
 | `pomp_irbuilder_test` | Code from `-fopenmp-enable-irbuilder`, the OpenMPIRBuilder path MLIR uses, which calls `__kmpc_global_thread_num` on workers | Correct at limits 1, 4, 18; also with `POMP_USE_PTHREAD_KEY` |
 | `test/run_sweep.sh` | Builds both thread-slot variants and runs the tests above (except the timings) at limits 1 to 64, `POMP_TREE_BARRIER` 2, 5 and 65, `POMP_SPIN` 0 and 200000 (µs since the change; the 3228 runs below were with iterations); at 1 active level, and at 2 (`barriers2`, `lockstep`, `nested`, `nestbench` shapes 2x2 to 8x8, host `nest` and `steal`) | 3228 runs, no failures |
 | ThreadSanitizer | `static`, `nested` (both nesting modes), `stress`, `barriers`, `cycles`, and all of `pomp_host_test`, with both barrier kinds and `POMP_SPIN` 0 and 30 (iterations, before it became µs) | No reports |
