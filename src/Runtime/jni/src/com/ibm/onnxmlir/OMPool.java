@@ -17,6 +17,8 @@
 
 package com.ibm.onnxmlir;
 
+import java.util.concurrent.atomic.AtomicInteger;
+
 /**
  * The pool of Java threads lent to the models' OpenMP runtime, pomp.
  *
@@ -92,7 +94,12 @@ public final class OMPool {
 
   /**
    * Open the pool and lend it Java threads, one per slot: the thread limit
-   * minus one. Returns once they are all in. OK: this call opened the pool;
+   * minus one. Returns once they are all in. If one comes back first (it could
+   * not enter, as its slot was taken, or the pool was closed meanwhile, before
+   * or after its entry), or a thread cannot be created, closes the pool, joins
+   * the threads, and returns that thread's error, ERR_CLOSED if none (or
+   * rethrows).
+   * OK: this call opened the pool;
    * ERR_OPEN: it was open already (another start, or another host), and is
    * used as is; other codes as {@link #open}. OK and nothing else if the model
    * has no pool ({@link #isSupported}).
@@ -107,18 +114,56 @@ public final class OMPool {
     if (rc != OK)
       return rc;
     int n = getThreadLimit();
+    final AtomicInteger failed = new AtomicInteger(OK); // A first enter error.
+    final AtomicInteger back = new AtomicInteger(0); // Threads back from enter.
     lent = new Thread[n - 1];
-    for (int slot = 1; slot < n; slot++) {
-      final int s = slot;
-      Thread t = new Thread(() -> enter(s), "OMPool-" + slot);
-      t.setDaemon(true);
-      lent[slot - 1] = t;
-      t.start();
+    try {
+      for (int slot = 1; slot < n; slot++) {
+        final int s = slot;
+        Thread t = new Thread(() -> {
+          int r = enter(s);
+          if (r != OK)
+            failed.compareAndSet(OK, r);
+          back.incrementAndGet();
+        }, "OMPool-" + slot);
+        t.setDaemon(true);
+        lent[slot - 1] = t;
+        t.start();
+      }
+      // Until all are in. A thread is back from enter before that only if it
+      // could not enter, or if the pool was closed: it will never fill.
+      while (size() < n - 1 && back.get() == 0)
+        Thread.yield();
+    } catch (Throwable e) { // Most likely, a thread could not be created.
+      closeAndJoinLent();
+      throw e;
+    }
+    if (back.get() != 0) {
+      closeAndJoinLent();
+      return failed.get() != OK ? failed.get() : ERR_CLOSED;
     }
     started = true;
-    while (size() < n - 1)
-      Thread.yield();
     return OK;
+  }
+
+  // After a failed start: close the pool it opened, and join the threads it
+  // started, without being interrupted (start throws no InterruptedException);
+  // an interrupt is kept for the caller.
+  private static void closeAndJoinLent() {
+    close();
+    boolean interrupted = false;
+    for (Thread t : lent) {
+      while (t != null && t.isAlive()) {
+        try {
+          t.join();
+        } catch (InterruptedException e) {
+          interrupted = true;
+        }
+      }
+    }
+    lent = new Thread[0];
+    if (interrupted)
+      Thread.currentThread().interrupt();
   }
 
   /**
