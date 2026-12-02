@@ -40,6 +40,10 @@ package com.ibm.onnxmlir;
  *
  * <p>The natives are in the model's library, which OMModel loads: the first
  * call loads OMModel. The pool belongs to the OpenMP runtime of that library.
+ * Only a model compiled with --parallel has pomp, and so these natives: for
+ * another, {@link #isSupported} is false, {@code start} and {@code stop} do
+ * nothing and return OK (its regions run on one thread anyway), and the other
+ * calls throw UnsatisfiedLinkError.
  */
 public final class OMPool {
   /** Return codes, as in pomp.h. */
@@ -65,6 +69,23 @@ public final class OMPool {
 
   private OMPool() {}
 
+  // Whether the model's library has the natives below (see the class comment).
+  private static final boolean supported = probe();
+
+  private static boolean probe() {
+    try {
+      getThreadLimit();
+      return true;
+    } catch (UnsatisfiedLinkError e) {
+      return false;
+    }
+  }
+
+  /** True if the model has pomp (compiled with --parallel), and so a pool. */
+  public static boolean isSupported() {
+    return supported;
+  }
+
   // The threads start() lent, and whether start() opened the pool.
   private static Thread[] lent = new Thread[0];
   private static boolean started = false;
@@ -73,12 +94,15 @@ public final class OMPool {
    * Open the pool and lend it Java threads, one per slot: the thread limit
    * minus one. Returns once they are all in. OK: this call opened the pool;
    * ERR_OPEN: it was open already (another start, or another host), and is
-   * used as is; other codes as {@link #open}.
+   * used as is; other codes as {@link #open}. OK and nothing else if the model
+   * has no pool ({@link #isSupported}).
    *
    * @param fallbackLimit the thread limit unless OMP_THREAD_LIMIT or
    *     OMP_NUM_THREADS give one; in [1, MAX_THREADS], or 0 for none
    */
   public static synchronized int start(int fallbackLimit) {
+    if (!supported)
+      return OK; // No pomp in the model: nothing to lend threads to.
     int rc = open(fallbackLimit);
     if (rc != OK)
       return rc;

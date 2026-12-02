@@ -13,7 +13,9 @@ if (ONNX_MLIR_ENABLE_JNI)
   # So now we don't pre-generate the jni header but instead
   # use the GENERATE_NATIVE_HEADERS option of add_jar, which
   # requires cmake 3.11+
-  # With pomp as the OpenMP runtime, OMPool lends Java threads to its pool.
+  # With pomp as the OpenMP runtime, OMPool lends Java threads to its pool. Its
+  # natives (pomp_jni.c) are linked only into models compiled with --parallel
+  # (see compileModuleToJniJar in CompilerUtils.cpp).
   set(JAVARUNTIME_POMP_SRCS)
   set(JNIRUNTIME_POMP_SRCS)
   if (OMP_SUPPORTED AND ONNX_MLIR_USE_POMP)
