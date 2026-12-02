@@ -48,6 +48,12 @@
 #include <strings.h>
 #include <time.h>
 
+// Auto-open (see "Pools that pomp opens itself" in pompPool.inc): off unless
+// the build turns it on (CMake does, but on z/OS).
+#ifndef POMP_AUTO_OPEN
+#define POMP_AUTO_OPEN 0
+#endif
+
 // The fork() handler (see "fork()" in pompPool.inc): on, but on z/OS. Elsewhere
 // than glibc it pins this library, with dladdr and dlopen.
 #if !defined(POMP_ATFORK) && defined(__MVS__)

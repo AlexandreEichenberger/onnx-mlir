@@ -51,6 +51,11 @@
 //              are entered by the next cycle's threads
 //   fork     : S25, fork() before an open, with the pool open, and inside
 //              a region (the child aborts)
+//   auto     : S26, pomp built with POMP_AUTO_OPEN=1: the first region opens
+//              a pool of pomp's threads if a limit is set (none: one
+//              thread), hosts then find it open; a forked child stays on one
+//              thread; with argv[2] "exit", the process exits while another
+//              thread's team runs, and the unload's join must not hang
 //   latency  : leader time in release, and to the next region
 //
 //===----------------------------------------------------------------------===//
@@ -1555,6 +1560,65 @@ static void test_fork(long cycles) {
   printf("fork: %ld cycles, limit %d, errors %ld\n", cycles, limit, errors);
 }
 
+// -----------------------------------------------------------------------------
+// S26: auto-open (pomp built with POMP_AUTO_OPEN=1). No host opens: the first
+// region opens a pool of pomp's own threads if a limit is set, and later
+// regions get full teams; a host's open then finds it open. Without a limit,
+// regions stay on one thread and no pool opens. A child forked after the open
+// stays on one thread. "exit": the process exits while another thread's team
+// runs; the destructor's close and join wait for that team only.
+// -----------------------------------------------------------------------------
+
+static atomic_int auto_in_team;
+
+static void auto_long_body(int32_t *gtid, int32_t *tid) {
+  (void)gtid;
+  if (*tid == 0)
+    atomic_store(&auto_in_team, 1);
+  struct timespec ts = {0, 50000000}; // 50 ms
+  nanosleep(&ts, NULL);
+}
+
+static void *auto_long_root(void *arg) {
+  (void)arg;
+  __kmpc_fork_call(NULL, 0, (void *)auto_long_body);
+  return NULL;
+}
+
+static void test_auto(const char *mode) {
+  int n = 0;
+  limit = pomp_get_thread_limit();
+  CHECK(!pomp_is_pool_open());
+  if (limit == 0) {
+    limit = 1;
+    CHECK(run_region() == 1 && run_region() == 1);
+    CHECK(!pomp_is_pool_open() && pomp_pool_size() == 0);
+    printf("auto: no limit, errors %ld\n", errors);
+    return;
+  }
+  int first = run_region(); // Opens the pool; its threads may not be in yet.
+  CHECK(first >= 1 && pomp_is_pool_open());
+  wait_pool_size(limit - 1);
+  for (int r = 0; r < 20; ++r)
+    CHECK(run_region() == limit);
+  CHECK(pomp_open_pool(0, &n) == POMP_ERR_OPEN && n == limit);
+  CHECK(pomp_open_pool_and_create_pthreads(0, &n) == POMP_ERR_OPEN);
+  if (limit > 1)
+    CHECK(fork_child(1) == 0); // One thread, no auto-open, no join.
+  CHECK(run_region() == limit);
+  if (mode && !strcmp(mode, "exit")) {
+    pthread_t r;
+    pthread_create(&r, NULL, auto_long_root, NULL);
+    while (!atomic_load(&auto_in_team))
+      sched_yield();
+    printf("auto: first region %d, limit %d, exiting in a team, errors %ld\n",
+        first, limit, errors);
+    fflush(stdout);
+    exit(errors ? 1 : 0); // The destructor's join waits for that team.
+  }
+  printf("auto: first region %d, limit %d, errors %ld\n", first, limit, errors);
+}
+
 int main(int argc, char **argv) {
   const char *test = argc > 1 ? argv[1] : "reuse";
   long n = argc > 2 ? atol(argv[2]) : 200;
@@ -1581,6 +1645,11 @@ int main(int argc, char **argv) {
   if (!strcmp(test, "pthreads")) {
     // Run without OMP_THREAD_LIMIT; argv[3] is the limit to set.
     test_pthreads(n, argc > 3 ? atoi(argv[3]) : 4);
+    return errors ? 1 : 0;
+  }
+  if (!strcmp(test, "auto")) {
+    // Limit from the environment, or none.
+    test_auto(argc > 2 ? argv[2] : NULL);
     return errors ? 1 : 0;
   }
   if (!strcmp(test, "lateopen")) {

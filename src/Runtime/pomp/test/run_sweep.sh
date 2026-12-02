@@ -53,6 +53,12 @@ for v in tls key; do
     $CC $OPT test/pomp_host_test.c "$B/$v/pomp.o" -pthread \
       -o "$B/$v/pomp_host_test" || { echo "build of pomp-$v failed"; exit 1; }
 done
+# pomp that opens its own pool at the first region (POMP_AUTO_OPEN), as
+# onnx-mlir builds it but on z/OS: host scenario `auto` only.
+mkdir -p "$B/auto"
+$CXX $CXXOPT -DPOMP_AUTO_OPEN=1 -c pomp.cpp -o "$B/auto/pomp.o" &&
+  $CC $OPT test/pomp_host_test.c "$B/auto/pomp.o" -pthread \
+    -o "$B/auto/pomp_host_test" || { echo "build of pomp-auto failed"; exit 1; }
 
 runs=0
 fail=0
@@ -124,5 +130,11 @@ for v in tls key; do
     run env POMP_SPIN=0 OMP_MAX_ACTIVE_LEVELS=2 "$T/pomp_host_test" lateopen $L
   done
 done
+# Auto-open: with a limit, and exiting inside a team; without one.
+for L in $LIMITS; do
+  run env OMP_THREAD_LIMIT=$L "$B/auto/pomp_host_test" auto
+  run env OMP_THREAD_LIMIT=$L POMP_SPIN=0 "$B/auto/pomp_host_test" auto exit
+done
+run "$B/auto/pomp_host_test" auto
 echo "DONE: $runs runs, $fail failures"
 [ $fail = 0 ]

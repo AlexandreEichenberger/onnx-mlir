@@ -25,6 +25,20 @@ target_compile_options(ompruntime PRIVATE
   -x c++ -std=c++17
   -nostdinc++ -fno-exceptions -fno-rtti -fno-threadsafe-statics
   -funwind-tables)
+# Open a pool of pomp's own threads at the first region when no host has (see
+# "Pools that pomp opens itself" in pompPool.inc), for hosts such as
+# ExecutionSession (C++, Python). Off on z/OS, where Java lends its threads.
+if(CMAKE_SYSTEM_NAME STREQUAL "OS390")
+  set(POMP_AUTO_OPEN_DEFAULT OFF)
+else()
+  set(POMP_AUTO_OPEN_DEFAULT ON)
+endif()
+option(ONNX_MLIR_POMP_AUTO_OPEN
+  "pomp opens a pool of its own threads when no host does"
+  ${POMP_AUTO_OPEN_DEFAULT})
+if(ONNX_MLIR_POMP_AUTO_OPEN)
+  target_compile_definitions(ompruntime PRIVATE POMP_AUTO_OPEN=1)
+endif()
 find_package(Threads REQUIRED)
 target_link_libraries(ompruntime PUBLIC Threads::Threads)
 # Use a pthread key instead of a __thread variable for the thread's slot.

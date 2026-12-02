@@ -61,6 +61,12 @@ public:
   // pool of pthreads that pomp creates and joins itself.
   int openAndCreatePthreads(int fallback, int *limit);
   int closeAndJoinPthreads();
+#if POMP_AUTO_OPEN
+  // The first region of a process in which no host opened a pool: open one of
+  // pomp's own threads; and its close when the library is unloaded.
+  void autoOpen();
+  void autoClose();
+#endif
   // The current cycle (see PoolCycle), and whether it is open.
   PoolCycle currentCycle(Order o = Order::SeqCst) const {
     return current_.load(o);
@@ -124,6 +130,9 @@ private:
   Atomic<int> numPoolThreads_;
   Atomic<int> neverOpenedSeen_;
   Atomic<int> forked_; // Forked after an open: opens are refused.
+#if POMP_AUTO_OPEN
+  Atomic<int> autoTried_; // autoOpen ran (once per process).
+#endif
   // The cycle openAndCreatePthreads opened, if any: its pthreads, on slots
   // 1..pthreadsCount_.
   // Under pthreadsMutex_, which orders openAndCreatePthreads and
@@ -652,6 +661,42 @@ int Pool::closeAndJoinPthreads() {
   joinPthreads();
   return POMP_OK;
 }
+
+// -----------------------------------------------------------------------------
+// Pools that pomp opens itself (POMP_AUTO_OPEN)
+//
+// For hosts that never call pomp, as ExecutionSession (C++, Python): at the
+// first region of a process in which no host has opened a pool, pomp opens one
+// of its own pthreads, as openAndCreatePthreads does, if OMP_THREAD_LIMIT or
+// OMP_NUM_THREADS gives a limit; without one, regions stay on one thread. Once
+// per process: after a host's close, or in a child forked after an open, it
+// does nothing. A host that opens before its first region, as Java does with
+// OMPool.start, is never affected; one that opens after finds the pool open
+// (POMP_ERR_OPEN) and uses it. When the library is unloaded, or the process
+// exits, a destructor closes the pool and joins its threads, which run code of
+// the library. Off on z/OS, where the host (Java) lends its own threads.
+// -----------------------------------------------------------------------------
+
+#if POMP_AUTO_OPEN
+void Pool::autoOpen() {
+  // Not from a pool thread nor inside a region (none exists before the first
+  // open, but a serialized one).
+  if (Thread::callerInPomp() || forked_.load(Order::Relaxed) ||
+      autoTried_.load(Order::Relaxed) || autoTried_.exchange(1))
+    return;
+  if (!settings.limitToFix(0))
+    return; // No limit asked for: one thread, as before any open.
+  int limit = 0;
+  openAndCreatePthreads(/*fallback=*/0, &limit);
+}
+
+void Pool::autoClose() {
+  if (autoTried_.load(Order::Relaxed))
+    closeAndJoinPthreads();
+}
+
+__attribute__((destructor)) void autoCloseAtUnload() { pool.autoClose(); }
+#endif
 
 int Pool::waitEmpty() {
   if (Thread::callerInPomp())

@@ -137,6 +137,11 @@ void Team::leaderJoin(Thread &leader, UniqueId uniqueBarrierId) {
 }
 
 void Thread::fork(int32_t want, Microtask fn, int32_t argc, void **argv) {
+#if POMP_AUTO_OPEN
+  // Before the limit is read: the open fixes it. Cycle 0: never opened.
+  if (pool.currentCycle(Order::Relaxed) == 0)
+    pool.autoOpen();
+#endif
   // Until a limit is known it is 0, and so is every team size: the fork
   // serializes. The pool's descriptors exist once it has been opened: the
   // acquire load of its current cycle below orders their allocation before

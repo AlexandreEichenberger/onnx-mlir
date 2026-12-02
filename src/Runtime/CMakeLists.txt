@@ -111,11 +111,6 @@ set_target_properties(OMExecutionSession
   PROPERTIES
   POSITION_INDEPENDENT_CODE TRUE
   )
-# With pomp as the OpenMP runtime, the session opens pomp's pool of its own
-# threads at the first run (see ExecutionSession::openPompPoolOnce).
-if(OMP_SUPPORTED AND ONNX_MLIR_USE_POMP)
-  target_compile_definitions(OMExecutionSession PRIVATE OM_USE_POMP)
-endif()
 
 # For linux, the dynamic library (dl) is used directly, while for Windows,
 # LLVMSupport is used for locks when dynamic library is loaded. 
