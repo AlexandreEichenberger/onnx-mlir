@@ -43,9 +43,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  * <p>The natives are in the model's library, which OMModel loads: the first
  * call loads OMModel. The pool belongs to the OpenMP runtime of that library.
  * Only a model compiled with --parallel has pomp, and so these natives: for
- * another, {@link #isSupported} is false, {@code start} and {@code stop} do
- * nothing and return OK (its regions run on one thread anyway), and the other
- * calls throw UnsatisfiedLinkError.
+ * another, {@link #isSupported} is false, {@code setOption}, {@code start} and
+ * {@code stop} do nothing and return OK (its regions run on one thread
+ * anyway), and the other calls throw UnsatisfiedLinkError.
  */
 public final class OMPool {
   /** Return codes, as in pomp.h. */
@@ -186,9 +186,14 @@ public final class OMPool {
   /**
    * Set a runtime setting, by the name of its environment variable
    * (OMP_NUM_THREADS, OMP_MAX_ACTIVE_LEVELS, POMP_TREE_BARRIER, POMP_SPIN).
-   * All but POMP_SPIN only before the first open.
+   * All but POMP_SPIN only before the first open. OK and nothing else if the
+   * model has no pool ({@link #isSupported}).
    */
-  public static native int setOption(String name, String value);
+  public static int setOption(String name, String value) {
+    return supported ? setOption0(name, value) : OK;
+  }
+
+  private static native int setOption0(String name, String value);
 
   /**
    * Open the pool for a cycle. OK: the caller owns the cycle, lends the pool

@@ -25,7 +25,7 @@
 #include "pomp.h"
 
 #ifdef __MVS__
-#pragma export(Java_com_ibm_onnxmlir_OMPool_setOption)
+#pragma export(Java_com_ibm_onnxmlir_OMPool_setOption0)
 #pragma export(Java_com_ibm_onnxmlir_OMPool_open)
 #pragma export(Java_com_ibm_onnxmlir_OMPool_getThreadLimit)
 #pragma export(Java_com_ibm_onnxmlir_OMPool_enter)
@@ -51,7 +51,7 @@ static char *native_string(JNIEnv *env, jstring s) {
   return dup;
 }
 
-JNIEXPORT jint JNICALL Java_com_ibm_onnxmlir_OMPool_setOption(
+JNIEXPORT jint JNICALL Java_com_ibm_onnxmlir_OMPool_setOption0(
     JNIEnv *env, jclass cls, jstring jname, jstring jvalue) {
   if (jname == NULL || jvalue == NULL)
     return POMP_ERR_LIMIT;
