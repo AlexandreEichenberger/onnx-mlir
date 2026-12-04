@@ -11,7 +11,8 @@
 #   CC=clang                            # needs -fopenmp and omp.h
 #   CXX=clang++                         # compiles pomp.cpp; by default, the
 #                                       # clang++ next to $CC
-#   OMPFLAGS=-fopenmp                   # compile flags for OpenMP code
+#   OMPFLAGS=-fopenmp                   # compile flags for OpenMP code; the
+#                                       # pomp builds add -Iinclude, pomp's omp.h
 #   OMPLIBS=                            # link flags for libomp; by default,
 #                                       # found next to $CC, or none. May name
 #                                       # the archive itself, e.g. onnx-mlir's:
@@ -64,7 +65,7 @@ case $(uname -m) in s390x)
   CXXOPT="$CXXOPT -march=native"
   ;;
 esac
-$CC $OPT $OMPFLAGS -DPOMP -c test/pomp_test.c -o "$B/pomp_test.o" || exit 1
+$CC $OPT $OMPFLAGS -Iinclude -DPOMP -c test/pomp_test.c -o "$B/pomp_test.o" || exit 1
 for v in tls key; do
   D=$([ $v = key ] && echo -DPOMP_USE_PTHREAD_KEY)
   mkdir -p "$B/$v"
@@ -122,7 +123,7 @@ else
   echo "libomp not found (set OMPLIBS=-L<dir>, or to the archive):" \
     "skipping the digests and the libomp timings"
 fi
-$CC $OPT $OMPFLAGS -fopenmp-enable-irbuilder -c test/pomp_irbuilder_test.c \
+$CC $OPT $OMPFLAGS -Iinclude -fopenmp-enable-irbuilder -c test/pomp_irbuilder_test.c \
   -o "$B/irb.o" && for v in tls key; do
   $CC "$B/irb.o" "$B/$v/pomp.o" -pthread -o "$B/$v/irb"
 done

@@ -453,6 +453,6 @@ Notes:
 
 - Call `OMPool.start` once, before the first inference, and `OMPool.stop` when done: a server keeps the pool open across inferences. `ERR_OPEN` means the pool was already open, and it is used as is.
 - A JVM cannot set environment variables: give settings with `OMPool.setOption`, by the name of the variable (for example `OMPool.setOption("OMP_NUM_THREADS", "4")`), before `start`.
-- For a model compiled without `--parallel`, `OMPool.isSupported()` is false, and `start` and `stop` do nothing; call `setOption` only if `isSupported()` is true.
+- For a model compiled without `--parallel`, `OMPool.isSupported()` is false, and `setOption`, `start` and `stop` do nothing: the same driver works for both.
 - On z/OS the pool is used only if the program calls `OMPool.start`; without it, the model runs on one thread. On Linux and macOS, a model compiled with `--parallel` also gets threads without `OMPool`, from `OMP_NUM_THREADS`, as with the C, C++ and Python drivers: pomp then opens a pool of its own threads at the first inference.
 - `OMPool` exists only in builds with `ONNX_MLIR_USE_POMP=ON`. The `Mnist.java` above does not use it, so that it compiles with any build.

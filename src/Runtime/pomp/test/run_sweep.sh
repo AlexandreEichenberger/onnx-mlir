@@ -11,7 +11,8 @@
 #   CC=clang                            # needs -fopenmp and omp.h
 #   CXX=clang++                         # compiles pomp.cpp; by default, the
 #                                       # clang++ next to $CC
-#   OMPFLAGS=-fopenmp                   # compile flags for OpenMP code
+#   OMPFLAGS=-fopenmp                   # compile flags for OpenMP code; the
+#                                       # pomp builds add -Iinclude, pomp's omp.h
 #   LIMITS="1 2 3 4 5 8 16 17 18 32 64" # thread limits
 #   N=10000                             # regions of stress; the other tests
 #                                       # run a fraction of it
@@ -44,7 +45,7 @@ mkdir -p "$B"
 OPT="-O2 -std=gnu11"
 CXXOPT="-O2 -std=c++17 -nostdinc++ -fno-exceptions -fno-rtti -fno-threadsafe-statics
   -funwind-tables -Wall -Wextra"
-$CC $OPT $OMPFLAGS -DPOMP -c test/pomp_test.c -o "$B/pomp_test.o" || exit 1
+$CC $OPT $OMPFLAGS -Iinclude -DPOMP -c test/pomp_test.c -o "$B/pomp_test.o" || exit 1
 for v in tls key; do
   D=$([ $v = key ] && echo -DPOMP_USE_PTHREAD_KEY)
   mkdir -p "$B/$v"
