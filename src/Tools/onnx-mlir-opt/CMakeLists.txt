@@ -14,6 +14,7 @@ add_onnx_mlir_executable(onnx-mlir-opt
   OMAccelerator
   OMVersion
   MLIRAffineTransforms
+  MLIRArithTransforms
   MLIRLinalgTransforms
   MLIRMemRefTransforms
   MLIROpenMPToLLVM

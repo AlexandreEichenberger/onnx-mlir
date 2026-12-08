@@ -24,6 +24,7 @@
 #include "mlir/Conversion/SCFToControlFlow/SCFToControlFlow.h"
 #include "mlir/Conversion/VectorToLLVM/ConvertVectorToLLVM.h"
 #include "mlir/Conversion/VectorToSCF/VectorToSCF.h"
+#include "mlir/Dialect/Arith/Transforms/Passes.h"
 #include "mlir/Dialect/Bufferization/Pipelines/Passes.h"
 #include "mlir/Dialect/Bufferization/Transforms/Passes.h"
 #include "mlir/Dialect/LLVMIR/Transforms/Passes.h"
@@ -506,6 +507,31 @@ void addKrnlToLLVMPasses(
     pm.addPass(mlir::createCSEPass());
   pm.addNestedPass<func::FuncOp>(mlir::createConvertVectorToSCFPass());
   pm.addPass(mlir::createLowerAffinePass());
+
+  // lower-affine expands floordiv, ceildiv and mod into signed divides and
+  // remainders with sign fix-ups. Where the operands are provably
+  // non-negative, as in the index recovery of collapsed loops, make them
+  // unsigned: one divide yields both quotient and remainder, and the fix-ups
+  // go away.
+  if (!disableIntRangeOpt) {
+    pm.addNestedPass<func::FuncOp>(arith::createIntRangeOptimizationsPass());
+    pm.addNestedPass<func::FuncOp>(
+        arith::createArithUnsignedWhenEquivalentPass());
+    // Run arith-unsigned-when-equivalent a second time, to work around a
+    // limitation of the upstream pass. When it rewrites an op, its listener
+    // erases the range of the old op's result but computes none for the new
+    // op's, so a user of a rewritten op cannot be proven non-negative in the
+    // same run. Example: the clamp of a collapsed loop's trip count,
+    // max(tc, 1), becomes arith.maxui, and the divide by it stays signed. A
+    // second run recomputes the ranges from scratch and converts it. Missed
+    // conversions only, no miscompile. Still the case on upstream main as of
+    // 2026-12-07 (DataFlowListener in
+    // mlir/lib/Dialect/Arith/Transforms/UnsignedWhenEquivalent.cpp); no
+    // upstream issue or PR found. Drop the second run once upstream updates
+    // the ranges of rewritten ops.
+    pm.addNestedPass<func::FuncOp>(
+        arith::createArithUnsignedWhenEquivalentPass());
+  }
 
   // Early introduction of omp causes problems with bufferization, delay for
   // now. May revise this decision later.

@@ -40,6 +40,7 @@
 #include "mlir/Transforms/Passes.h"
 
 #include "mlir/Dialect/Affine/Transforms/Passes.h"
+#include "mlir/Dialect/Arith/Transforms/Passes.h"
 #include "mlir/Dialect/Bufferization/Transforms/Passes.h"
 #include "mlir/Dialect/Func/Transforms/Passes.h"
 #include "mlir/Dialect/Linalg/Passes.h"
@@ -219,6 +220,7 @@ void registerMLIRPasses() {
   ::registerONNXToLinalgPasses();
 
   affine::registerAffinePasses();
+  arith::registerArithPasses();
   func::registerFuncPasses();
   registerLinalgPasses();
   memref::registerMemRefPasses();

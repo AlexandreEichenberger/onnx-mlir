@@ -812,6 +812,24 @@ static LogicalResult resolveCollapseOp(KrnlCollapseOp collapseOp,
           AffineMinOp::create(tcBuilder, loc, ubMap, ubOperands));
   }
 
+  // Every trip count but the outermost is a divisor of the index recovery
+  // (emitCollapsedIndices). State that it is at least 1, so that the integer
+  // range analysis run after lower-affine can prove the recovered indices
+  // non-negative and turn the signed divides and remainders into unsigned ones,
+  // which is about twice as fast. This is the same as tc on every use: the
+  // fused loop runs tc_0 * ... * tc_n-1 times, so when its body runs, every
+  // tc_i is at least 1. lower-affine's expansion of floordiv and mod already
+  // relies on a positive divisor.
+  for (size_t i = 1; i < band.size(); ++i) {
+    AffineMap ubMap = band[i].getUpperBoundMap();
+    if (ubMap.isSingleConstant() && ubMap.getSingleConstantResult() >= 1)
+      continue;
+    tripCounts[i] = AffineMaxOp::create(tcBuilder, loc,
+        AffineMap::get(/*dimCount=*/0, /*symbolCount=*/1,
+            {getAffineSymbolExpr(0, ctx), getAffineConstantExpr(1, ctx)}, ctx),
+        ValueRange{tripCounts[i]});
+  }
+
   // The ops the merged loop's body holds before coalescing. coalesceLoops adds
   // its index recovery at the top of that body, and moves the innermost loop's
   // body into it; only the recovery is to be cleaned up below.

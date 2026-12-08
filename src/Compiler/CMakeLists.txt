@@ -98,6 +98,7 @@ add_onnx_mlir_library(OMCompilerPasses
   OMCompilerOptions
   MLIRAffineTransforms
   MLIRArithToLLVM
+  MLIRArithTransforms
   MLIRBufferizationPipelines
   MLIRBufferizationToMemRef
   MLIRIR

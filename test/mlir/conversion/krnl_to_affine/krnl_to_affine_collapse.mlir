@@ -302,6 +302,9 @@ func.func @collapse_raw_fused_index(%arg0: memref<200xf32> {onnx.name = "x"}) ->
 // the index recovery divides by a runtime value, so the trip-count values have to
 // be materialized where they dominate the fused loop -- they come from the
 // krnl.iterate's own bound operands, which are defined above the nest.
+// The inner trip count, a divisor of the recovery, is clamped to at least 1
+// (affine.max), so that the integer range analysis run after lower-affine can
+// prove the recovered indices non-negative and make the recovery unsigned.
 func.func @collapse_dynamic_dims(%arg0: memref<?x?xf32> {onnx.name = "x"}) -> (memref<?x?xf32> {onnx.name = "y"}) {
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index
@@ -322,9 +325,10 @@ func.func @collapse_dynamic_dims(%arg0: memref<?x?xf32> {onnx.name = "x"}) -> (m
   }
   return %alloc : memref<?x?xf32>
 
-// CHECK-DAG:   [[MAP_0_:#.+]] = affine_map<()[s0, s1] -> (s0 * s1)>
-// CHECK-DAG:   [[MAP_1_:#.+]] = affine_map<(d0)[s0] -> (d0 mod s0)>
-// CHECK-DAG:   [[MAP_2_:#.+]] = affine_map<(d0)[s0] -> (d0 floordiv s0)>
+// CHECK-DAG:   [[MAP_0_:#.+]] = affine_map<()[s0] -> (1, s0)>
+// CHECK-DAG:   [[MAP_1_:#.+]] = affine_map<()[s0, s1] -> (s0 * s1)>
+// CHECK-DAG:   [[MAP_2_:#.+]] = affine_map<(d0)[s0] -> (d0 mod s0)>
+// CHECK-DAG:   [[MAP_3_:#.+]] = affine_map<(d0)[s0] -> (d0 floordiv s0)>
 // CHECK-LABEL:  func.func @collapse_dynamic_dims
 // CHECK-SAME:   ([[PARAM_0_:%.+]]: memref<?x?xf32> {onnx.name = "x"}) -> (memref<?x?xf32> {onnx.name = "y"}) attributes {llvm.emit_c_interface} {
 // CHECK-DAG:       [[CST_0_:%.+]] = arith.constant 0 : index
@@ -332,17 +336,19 @@ func.func @collapse_dynamic_dims(%arg0: memref<?x?xf32> {onnx.name = "x"}) -> (m
 // CHECK-NOT: separator of consecutive DAGs
 // CHECK-DAG:       [[VAR_dim_:%.+]] = memref.dim [[PARAM_0_]], [[CST_0_]] : memref<?x?xf32>
 // CHECK-DAG:       [[VAR_dim_0_:%.+]] = memref.dim [[PARAM_0_]], [[CST_1_]] : memref<?x?xf32>
-// CHECK:           [[RES_:%.+]] = memref.alloc([[VAR_dim_]], [[VAR_dim_0_]]) {{.*}}: memref<?x?xf32>
-// CHECK:           affine.for [[I_0_:%.+]] = 0 to [[MAP_0_]](){{.}}[[VAR_dim_0_]], [[VAR_dim_]]{{.}} {
-// CHECK-DAG:         [[VAR_0_:%.+]] = affine.apply [[MAP_1_]]([[I_0_]]){{.}}[[VAR_dim_0_]]{{.}}
-// CHECK-DAG:         [[VAR_1_:%.+]] = affine.apply [[MAP_2_]]([[I_0_]]){{.}}[[VAR_dim_0_]]{{.}}
-// CHECK-DAG:         [[LOAD_PARAM_0_MEM_:%.+]] = affine.load [[PARAM_0_]]{{.}}[[I_0_]] floordiv symbol([[VAR_dim_0_]]), [[I_0_]] mod symbol([[VAR_dim_0_]])] : memref<?x?xf32>
-// CHECK:             [[VAR_3_:%.+]] = arith.muli [[VAR_1_]], [[VAR_dim_0_]] : index
-// CHECK:             [[VAR_4_:%.+]] = arith.addi [[VAR_3_]], [[VAR_0_]] : index
-// CHECK:             [[VAR_5_:%.+]] = arith.index_cast [[VAR_4_]] : index to i64
-// CHECK:             [[VAR_6_:%.+]] = arith.sitofp [[VAR_5_]] : i64 to f32
-// CHECK:             [[VAR_7_:%.+]] = arith.addf [[LOAD_PARAM_0_MEM_]], [[VAR_6_]] : f32
-// CHECK:             affine.store [[VAR_7_]], [[RES_]]{{.}}[[I_0_]] floordiv symbol([[VAR_dim_0_]]), [[I_0_]] mod symbol([[VAR_dim_0_]])] : memref<?x?xf32>
+// CHECK-NOT: separator of consecutive DAGs
+// CHECK-DAG:       [[RES_:%.+]] = memref.alloc([[VAR_dim_]], [[VAR_dim_0_]]) alignment = 16 : memref<?x?xf32>
+// CHECK-DAG:       [[VAR_0_:%.+]] = affine.max [[MAP_0_]](){{.}}[[VAR_dim_0_]]{{.}}
+// CHECK:           affine.for [[I_0_:%.+]] = 0 to [[MAP_1_]](){{.}}[[VAR_dim_0_]], [[VAR_dim_]]{{.}} {
+// CHECK-DAG:         [[VAR_1_:%.+]] = affine.apply [[MAP_2_]]([[I_0_]]){{.}}[[VAR_0_]]{{.}}
+// CHECK-DAG:         [[VAR_2_:%.+]] = affine.apply [[MAP_3_]]([[I_0_]]){{.}}[[VAR_0_]]{{.}}
+// CHECK-DAG:         [[LOAD_PARAM_0_MEM_:%.+]] = affine.load [[PARAM_0_]]{{.}}[[I_0_]] floordiv symbol([[VAR_0_]]), [[I_0_]] mod symbol([[VAR_0_]])] : memref<?x?xf32>
+// CHECK:             [[VAR_4_:%.+]] = arith.muli [[VAR_2_]], [[VAR_dim_0_]] : index
+// CHECK:             [[VAR_5_:%.+]] = arith.addi [[VAR_4_]], [[VAR_1_]] : index
+// CHECK:             [[VAR_6_:%.+]] = arith.index_cast [[VAR_5_]] : index to i64
+// CHECK:             [[VAR_7_:%.+]] = arith.sitofp [[VAR_6_]] : i64 to f32
+// CHECK:             [[VAR_8_:%.+]] = arith.addf [[LOAD_PARAM_0_MEM_]], [[VAR_7_]] : f32
+// CHECK:             affine.store [[VAR_8_]], [[RES_]]{{.}}[[I_0_]] floordiv symbol([[VAR_0_]]), [[I_0_]] mod symbol([[VAR_0_]])] : memref<?x?xf32>
 // CHECK:           }
 // CHECK:           return [[RES_]] : memref<?x?xf32>
 // CHECK:         }
@@ -422,8 +428,9 @@ func.func @collapse_dynamic_then_parallel(%arg0: memref<?x?xf32> {onnx.name = "x
   }
   return %alloc : memref<?x?xf32>
 
-// CHECK-DAG:   [[MAP_0_:#.+]] = affine_map<(d0)[s0] -> (d0 mod s0)>
-// CHECK-DAG:   [[MAP_1_:#.+]] = affine_map<(d0)[s0] -> (d0 floordiv s0)>
+// CHECK-DAG:   [[MAP_0_:#.+]] = affine_map<()[s0] -> (1, s0)>
+// CHECK-DAG:   [[MAP_1_:#.+]] = affine_map<(d0)[s0] -> (d0 mod s0)>
+// CHECK-DAG:   [[MAP_2_:#.+]] = affine_map<(d0)[s0] -> (d0 floordiv s0)>
 // CHECK-LABEL:  func.func @collapse_dynamic_then_parallel
 // CHECK-SAME:   ([[PARAM_0_:%.+]]: memref<?x?xf32> {onnx.name = "x"}) -> (memref<?x?xf32> {onnx.name = "y"}) attributes {llvm.emit_c_interface} {
 // CHECK-DAG:       [[CST_0_:%.+]] = arith.constant 0 : index
@@ -431,17 +438,19 @@ func.func @collapse_dynamic_then_parallel(%arg0: memref<?x?xf32> {onnx.name = "x
 // CHECK-NOT: separator of consecutive DAGs
 // CHECK-DAG:       [[VAR_dim_:%.+]] = memref.dim [[PARAM_0_]], [[CST_0_]] : memref<?x?xf32>
 // CHECK-DAG:       [[VAR_dim_0_:%.+]] = memref.dim [[PARAM_0_]], [[CST_1_]] : memref<?x?xf32>
-// CHECK:           [[RES_:%.+]] = memref.alloc([[VAR_dim_]], [[VAR_dim_0_]]) {{.*}}: memref<?x?xf32>
+// CHECK-NOT: separator of consecutive DAGs
+// CHECK-DAG:       [[RES_:%.+]] = memref.alloc([[VAR_dim_]], [[VAR_dim_0_]]) alignment = 16 : memref<?x?xf32>
+// CHECK-DAG:       [[VAR_0_:%.+]] = affine.max [[MAP_0_]](){{.}}[[VAR_dim_0_]]{{.}}
 // CHECK:           affine.parallel ([[I_0_:%.+]]) = (0) to (symbol([[VAR_dim_0_]]) * symbol([[VAR_dim_]])) {
-// CHECK-DAG:         [[VAR_0_:%.+]] = affine.apply [[MAP_0_]]([[I_0_]]){{.}}[[VAR_dim_0_]]{{.}}
-// CHECK-DAG:         [[VAR_1_:%.+]] = affine.apply [[MAP_1_]]([[I_0_]]){{.}}[[VAR_dim_0_]]{{.}}
-// CHECK-DAG:         [[LOAD_PARAM_0_MEM_:%.+]] = affine.load [[PARAM_0_]]{{.}}[[I_0_]] floordiv symbol([[VAR_dim_0_]]), [[I_0_]] mod symbol([[VAR_dim_0_]])] : memref<?x?xf32>
-// CHECK:             [[VAR_3_:%.+]] = arith.muli [[VAR_1_]], [[VAR_dim_0_]] : index
-// CHECK:             [[VAR_4_:%.+]] = arith.addi [[VAR_3_]], [[VAR_0_]] : index
-// CHECK:             [[VAR_5_:%.+]] = arith.index_cast [[VAR_4_]] : index to i64
-// CHECK:             [[VAR_6_:%.+]] = arith.sitofp [[VAR_5_]] : i64 to f32
-// CHECK:             [[VAR_7_:%.+]] = arith.addf [[LOAD_PARAM_0_MEM_]], [[VAR_6_]] : f32
-// CHECK:             affine.store [[VAR_7_]], [[RES_]]{{.}}[[I_0_]] floordiv symbol([[VAR_dim_0_]]), [[I_0_]] mod symbol([[VAR_dim_0_]])] : memref<?x?xf32>
+// CHECK-DAG:         [[VAR_1_:%.+]] = affine.apply [[MAP_1_]]([[I_0_]]){{.}}[[VAR_0_]]{{.}}
+// CHECK-DAG:         [[VAR_2_:%.+]] = affine.apply [[MAP_2_]]([[I_0_]]){{.}}[[VAR_0_]]{{.}}
+// CHECK-DAG:         [[LOAD_PARAM_0_MEM_:%.+]] = affine.load [[PARAM_0_]]{{.}}[[I_0_]] floordiv symbol([[VAR_0_]]), [[I_0_]] mod symbol([[VAR_0_]])] : memref<?x?xf32>
+// CHECK:             [[VAR_4_:%.+]] = arith.muli [[VAR_2_]], [[VAR_dim_0_]] : index
+// CHECK:             [[VAR_5_:%.+]] = arith.addi [[VAR_4_]], [[VAR_1_]] : index
+// CHECK:             [[VAR_6_:%.+]] = arith.index_cast [[VAR_5_]] : index to i64
+// CHECK:             [[VAR_7_:%.+]] = arith.sitofp [[VAR_6_]] : i64 to f32
+// CHECK:             [[VAR_8_:%.+]] = arith.addf [[LOAD_PARAM_0_MEM_]], [[VAR_7_]] : f32
+// CHECK:             affine.store [[VAR_8_]], [[RES_]]{{.}}[[I_0_]] floordiv symbol([[VAR_0_]]), [[I_0_]] mod symbol([[VAR_0_]])] : memref<?x?xf32>
 // CHECK:           }
 // CHECK:           return [[RES_]] : memref<?x?xf32>
 // CHECK:         }
@@ -933,9 +942,10 @@ func.func @collapse_nested_iterate_both_dynamic(%arg0: memref<?x?x?x?xf32> {onnx
   }
   return %alloc : memref<?x?x?x?xf32>
 
-// CHECK-DAG:   [[MAP_0_:#.+]] = affine_map<()[s0, s1] -> (s0 * s1)>
-// CHECK-DAG:   [[MAP_1_:#.+]] = affine_map<(d0)[s0] -> (d0 mod s0)>
-// CHECK-DAG:   [[MAP_2_:#.+]] = affine_map<(d0)[s0] -> (d0 floordiv s0)>
+// CHECK-DAG:   [[MAP_0_:#.+]] = affine_map<()[s0] -> (1, s0)>
+// CHECK-DAG:   [[MAP_1_:#.+]] = affine_map<()[s0, s1] -> (s0 * s1)>
+// CHECK-DAG:   [[MAP_2_:#.+]] = affine_map<(d0)[s0] -> (d0 mod s0)>
+// CHECK-DAG:   [[MAP_3_:#.+]] = affine_map<(d0)[s0] -> (d0 floordiv s0)>
 // CHECK-LABEL:  func.func @collapse_nested_iterate_both_dynamic
 // CHECK-SAME:   ([[PARAM_0_:%.+]]: memref<?x?x?x?xf32> {onnx.name = "x"}) -> (memref<?x?x?x?xf32> {onnx.name = "y"}) attributes {llvm.emit_c_interface} {
 // CHECK-DAG:       [[CST_0_:%.+]] = arith.constant 0 : index
@@ -947,24 +957,27 @@ func.func @collapse_nested_iterate_both_dynamic(%arg0: memref<?x?x?x?xf32> {onnx
 // CHECK-DAG:       [[VAR_dim_0_:%.+]] = memref.dim [[PARAM_0_]], [[CST_1_]] : memref<?x?x?x?xf32>
 // CHECK-DAG:       [[VAR_dim_1_:%.+]] = memref.dim [[PARAM_0_]], [[CST_2_]] : memref<?x?x?x?xf32>
 // CHECK-DAG:       [[VAR_dim_2_:%.+]] = memref.dim [[PARAM_0_]], [[CST_3_]] : memref<?x?x?x?xf32>
-// CHECK:           [[RES_:%.+]] = memref.alloc([[VAR_dim_]], [[VAR_dim_0_]], [[VAR_dim_1_]], [[VAR_dim_2_]]) {{.*}}: memref<?x?x?x?xf32>
-// CHECK:           affine.for [[I_0_:%.+]] = 0 to [[MAP_0_]](){{.}}[[VAR_dim_0_]], [[VAR_dim_]]{{.}} {
-// CHECK-DAG:         [[VAR_0_:%.+]] = affine.apply [[MAP_1_]]([[I_0_]]){{.}}[[VAR_dim_0_]]{{.}}
-// CHECK-DAG:         [[VAR_1_:%.+]] = affine.apply [[MAP_2_]]([[I_0_]]){{.}}[[VAR_dim_0_]]{{.}}
-// CHECK:             [[VAR_2_:%.+]] = arith.muli [[VAR_1_]], [[VAR_dim_0_]] : index
-// CHECK:             [[VAR_3_:%.+]] = arith.addi [[VAR_2_]], [[VAR_0_]] : index
-// CHECK:             [[VAR_4_:%.+]] = arith.muli [[VAR_3_]], [[VAR_dim_1_]] : index
-// CHECK:             affine.for [[I_1_:%.+]] = 0 to [[MAP_0_]](){{.}}[[VAR_dim_2_]], [[VAR_dim_1_]]{{.}} {
-// CHECK-DAG:           [[VAR_5_:%.+]] = affine.apply [[MAP_1_]]([[I_1_]]){{.}}[[VAR_dim_2_]]{{.}}
-// CHECK-DAG:           [[VAR_6_:%.+]] = affine.apply [[MAP_2_]]([[I_1_]]){{.}}[[VAR_dim_2_]]{{.}}
-// CHECK-DAG:           [[LOAD_PARAM_0_MEM_:%.+]] = affine.load [[PARAM_0_]]{{.}}[[I_0_]] floordiv symbol([[VAR_dim_0_]]), [[I_0_]] mod symbol([[VAR_dim_0_]]), [[I_1_]] floordiv symbol([[VAR_dim_2_]]), [[I_1_]] mod symbol([[VAR_dim_2_]])] : memref<?x?x?x?xf32>
-// CHECK:               [[VAR_8_:%.+]] = arith.addi [[VAR_4_]], [[VAR_6_]] : index
-// CHECK:               [[VAR_9_:%.+]] = arith.muli [[VAR_8_]], [[VAR_dim_2_]] : index
-// CHECK:               [[VAR_10_:%.+]] = arith.addi [[VAR_9_]], [[VAR_5_]] : index
-// CHECK:               [[VAR_11_:%.+]] = arith.index_cast [[VAR_10_]] : index to i64
-// CHECK:               [[VAR_12_:%.+]] = arith.sitofp [[VAR_11_]] : i64 to f32
-// CHECK:               [[VAR_13_:%.+]] = arith.addf [[LOAD_PARAM_0_MEM_]], [[VAR_12_]] : f32
-// CHECK:               affine.store [[VAR_13_]], [[RES_]]{{.}}[[I_0_]] floordiv symbol([[VAR_dim_0_]]), [[I_0_]] mod symbol([[VAR_dim_0_]]), [[I_1_]] floordiv symbol([[VAR_dim_2_]]), [[I_1_]] mod symbol([[VAR_dim_2_]])] : memref<?x?x?x?xf32>
+// CHECK-NOT: separator of consecutive DAGs
+// CHECK-DAG:       [[RES_:%.+]] = memref.alloc([[VAR_dim_]], [[VAR_dim_0_]], [[VAR_dim_1_]], [[VAR_dim_2_]]) alignment = 16 : memref<?x?x?x?xf32>
+// CHECK-DAG:       [[VAR_0_:%.+]] = affine.max [[MAP_0_]](){{.}}[[VAR_dim_0_]]{{.}}
+// CHECK:           affine.for [[I_0_:%.+]] = 0 to [[MAP_1_]](){{.}}[[VAR_dim_0_]], [[VAR_dim_]]{{.}} {
+// CHECK-DAG:         [[VAR_1_:%.+]] = affine.max [[MAP_0_]](){{.}}[[VAR_dim_2_]]{{.}}
+// CHECK-DAG:         [[VAR_2_:%.+]] = affine.apply [[MAP_2_]]([[I_0_]]){{.}}[[VAR_0_]]{{.}}
+// CHECK-DAG:         [[VAR_3_:%.+]] = affine.apply [[MAP_3_]]([[I_0_]]){{.}}[[VAR_0_]]{{.}}
+// CHECK:             [[VAR_4_:%.+]] = arith.muli [[VAR_3_]], [[VAR_dim_0_]] : index
+// CHECK:             [[VAR_5_:%.+]] = arith.addi [[VAR_4_]], [[VAR_2_]] : index
+// CHECK:             [[VAR_6_:%.+]] = arith.muli [[VAR_5_]], [[VAR_dim_1_]] : index
+// CHECK:             affine.for [[I_1_:%.+]] = 0 to [[MAP_1_]](){{.}}[[VAR_dim_2_]], [[VAR_dim_1_]]{{.}} {
+// CHECK-DAG:           [[VAR_7_:%.+]] = affine.apply [[MAP_2_]]([[I_1_]]){{.}}[[VAR_1_]]{{.}}
+// CHECK-DAG:           [[VAR_8_:%.+]] = affine.apply [[MAP_3_]]([[I_1_]]){{.}}[[VAR_1_]]{{.}}
+// CHECK-DAG:           [[LOAD_PARAM_0_MEM_:%.+]] = affine.load [[PARAM_0_]]{{.}}[[I_0_]] floordiv symbol([[VAR_0_]]), [[I_0_]] mod symbol([[VAR_0_]]), [[I_1_]] floordiv symbol([[VAR_1_]]), [[I_1_]] mod symbol([[VAR_1_]])] : memref<?x?x?x?xf32>
+// CHECK:               [[VAR_10_:%.+]] = arith.addi [[VAR_6_]], [[VAR_8_]] : index
+// CHECK:               [[VAR_11_:%.+]] = arith.muli [[VAR_10_]], [[VAR_dim_2_]] : index
+// CHECK:               [[VAR_12_:%.+]] = arith.addi [[VAR_11_]], [[VAR_7_]] : index
+// CHECK:               [[VAR_13_:%.+]] = arith.index_cast [[VAR_12_]] : index to i64
+// CHECK:               [[VAR_14_:%.+]] = arith.sitofp [[VAR_13_]] : i64 to f32
+// CHECK:               [[VAR_15_:%.+]] = arith.addf [[LOAD_PARAM_0_MEM_]], [[VAR_14_]] : f32
+// CHECK:               affine.store [[VAR_15_]], [[RES_]]{{.}}[[I_0_]] floordiv symbol([[VAR_0_]]), [[I_0_]] mod symbol([[VAR_0_]]), [[I_1_]] floordiv symbol([[VAR_1_]]), [[I_1_]] mod symbol([[VAR_1_]])] : memref<?x?x?x?xf32>
 // CHECK:             }
 // CHECK:           }
 // CHECK:           return [[RES_]] : memref<?x?x?x?xf32>
@@ -1189,30 +1202,33 @@ func.func @collapse_tile_loop_last(%arg0: memref<10x?xf32> {onnx.name = "x"}) ->
     krnl.store %w, %alloc[%a, %b] : memref<10x?xf32>
   }
   return %alloc : memref<10x?xf32>
-// CHECK-DAG:   [[MAP_0_:#.+]] = affine_map<(d0)[s0] -> ((d0 mod (s0 ceildiv 4)) * 4)>
-// CHECK-DAG:   [[MAP_1_:#.+]] = affine_map<(d0)[s0] -> ((d0 mod (s0 ceildiv 4)) * 4 + 4, s0)>
-// CHECK-DAG:   [[MAP_2_:#.+]] = affine_map<(d0)[s0] -> (d0 floordiv (s0 ceildiv 4))>
+// CHECK-DAG:   [[MAP_0_:#.+]] = affine_map<()[s0] -> (s0 ceildiv 4, 1)>
+// CHECK-DAG:   [[MAP_1_:#.+]] = affine_map<(d0)[s0] -> ((d0 mod (s0 ceildiv 4)) * 4)>
+// CHECK-DAG:   [[MAP_2_:#.+]] = affine_map<(d0)[s0] -> ((d0 mod (s0 ceildiv 4)) * 4 + 4, s0)>
+// CHECK-DAG:   [[MAP_3_:#.+]] = affine_map<(d0)[s0] -> ((d0 mod s0) * 4)>
+// CHECK-DAG:   [[MAP_4_:#.+]] = affine_map<(d0)[s0] -> (d0 floordiv s0)>
 // CHECK-LABEL:  func.func @collapse_tile_loop_last
 // CHECK-SAME:   ([[PARAM_0_:%.+]]: memref<10x?xf32> {onnx.name = "x"}) -> (memref<10x?xf32> {onnx.name = "y"}) attributes {llvm.emit_c_interface} {
 // CHECK-DAG:       [[CST_100_:%.+]] = arith.constant 100 : index
 // CHECK-DAG:       [[CST_1000_:%.+]] = arith.constant 1000 : index
 // CHECK-DAG:       [[CST_1_:%.+]] = arith.constant 1 : index
 // CHECK:           [[VAR_dim_:%.+]] = memref.dim [[PARAM_0_]], [[CST_1_]] : memref<10x?xf32>
-// CHECK:           [[RES_:%.+]] = memref.alloc([[VAR_dim_]]) alignment = 16 : memref<10x?xf32>
+// CHECK-DAG:       [[RES_:%.+]] = memref.alloc([[VAR_dim_]]) alignment = 16 : memref<10x?xf32>
+// CHECK-DAG:       [[VAR_0_:%.+]] = affine.max [[MAP_0_]](){{.}}[[VAR_dim_]]{{.}}
 // CHECK:           affine.parallel ([[I_0_:%.+]]) = (0) to ((symbol([[VAR_dim_]]) ceildiv 4) * 10) {
-// CHECK:             affine.for [[I_1_:%.+]] = [[MAP_0_]]([[I_0_]]){{.}}[[VAR_dim_]]{{.}} to min [[MAP_1_]]([[I_0_]]){{.}}[[VAR_dim_]]{{.}} {
-// CHECK-DAG:           [[VAR_0_:%.+]] = affine.apply [[MAP_0_]]([[I_0_]]){{.}}[[VAR_dim_]]{{.}}
-// CHECK-DAG:           [[VAR_1_:%.+]] = affine.apply [[MAP_2_]]([[I_0_]]){{.}}[[VAR_dim_]]{{.}}
-// CHECK-DAG:           [[LOAD_PARAM_0_MEM_:%.+]] = affine.load [[PARAM_0_]]{{.}}[[I_0_]] floordiv (symbol([[VAR_dim_]]) ceildiv 4), [[I_1_]]{{.}} : memref<10x?xf32>
+// CHECK:             affine.for [[I_1_:%.+]] = [[MAP_1_]]([[I_0_]]){{.}}[[VAR_dim_]]{{.}} to min [[MAP_2_]]([[I_0_]]){{.}}[[VAR_dim_]]{{.}} {
+// CHECK-DAG:           [[VAR_1_:%.+]] = affine.apply [[MAP_3_]]([[I_0_]]){{.}}[[VAR_0_]]{{.}}
+// CHECK-DAG:           [[VAR_2_:%.+]] = affine.apply [[MAP_4_]]([[I_0_]]){{.}}[[VAR_0_]]{{.}}
+// CHECK-DAG:           [[LOAD_PARAM_0_MEM_:%.+]] = affine.load [[PARAM_0_]]{{.}}[[I_0_]] floordiv symbol([[VAR_0_]]), [[I_1_]]{{.}} : memref<10x?xf32>
 // CHECK-NOT: separator of consecutive DAGs
-// CHECK-DAG:           [[VAR_3_:%.+]] = arith.muli [[VAR_1_]], [[CST_1000_]] : index
-// CHECK-DAG:           [[VAR_4_:%.+]] = arith.muli [[VAR_0_]], [[CST_100_]] : index
-// CHECK:               [[VAR_5_:%.+]] = arith.addi [[VAR_3_]], [[VAR_4_]] : index
-// CHECK:               [[VAR_6_:%.+]] = arith.addi [[VAR_5_]], [[I_1_]] : index
-// CHECK:               [[VAR_7_:%.+]] = arith.index_cast [[VAR_6_]] : index to i64
-// CHECK:               [[VAR_8_:%.+]] = arith.sitofp [[VAR_7_]] : i64 to f32
-// CHECK:               [[VAR_9_:%.+]] = arith.addf [[LOAD_PARAM_0_MEM_]], [[VAR_8_]] : f32
-// CHECK:               affine.store [[VAR_9_]], [[RES_]]{{.}}[[I_0_]] floordiv (symbol([[VAR_dim_]]) ceildiv 4), [[I_1_]]{{.}} : memref<10x?xf32>
+// CHECK-DAG:           [[VAR_4_:%.+]] = arith.muli [[VAR_2_]], [[CST_1000_]] : index
+// CHECK-DAG:           [[VAR_5_:%.+]] = arith.muli [[VAR_1_]], [[CST_100_]] : index
+// CHECK:               [[VAR_6_:%.+]] = arith.addi [[VAR_4_]], [[VAR_5_]] : index
+// CHECK:               [[VAR_7_:%.+]] = arith.addi [[VAR_6_]], [[I_1_]] : index
+// CHECK:               [[VAR_8_:%.+]] = arith.index_cast [[VAR_7_]] : index to i64
+// CHECK:               [[VAR_9_:%.+]] = arith.sitofp [[VAR_8_]] : i64 to f32
+// CHECK:               [[VAR_10_:%.+]] = arith.addf [[LOAD_PARAM_0_MEM_]], [[VAR_9_]] : f32
+// CHECK:               affine.store [[VAR_10_]], [[RES_]]{{.}}[[I_0_]] floordiv symbol([[VAR_0_]]), [[I_1_]]{{.}} : memref<10x?xf32>
 // CHECK:             }
 // CHECK:           }
 // CHECK:           return [[RES_]] : memref<10x?xf32>
