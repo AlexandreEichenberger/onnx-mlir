@@ -512,9 +512,11 @@ void addKrnlToLLVMPasses(
   // remainders with sign fix-ups. Where the operands are provably
   // non-negative, as in the index recovery of collapsed loops, make them
   // unsigned: one divide yields both quotient and remainder, and the fix-ups
-  // go away.
-  if (!disableIntRangeOpt) {
+  // go away. With --int-range-opt=ranges, only the fix-ups the ranges prove
+  // dead are folded, and the divides and remainders stay signed.
+  if (intRangeOpt != IntRangeOptNone)
     pm.addNestedPass<func::FuncOp>(arith::createIntRangeOptimizationsPass());
+  if (intRangeOpt == IntRangeOptUnsigned) {
     pm.addNestedPass<func::FuncOp>(
         arith::createArithUnsignedWhenEquivalentPass());
     // Run arith-unsigned-when-equivalent a second time, to work around a

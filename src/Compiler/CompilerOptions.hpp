@@ -95,6 +95,14 @@ typedef enum {
   Grow
 } KVCacheType;
 
+// What the integer range optimizations after lower-affine do
+// (--int-range-opt).
+typedef enum {
+  IntRangeOptNone,     // Do not run them.
+  IntRangeOptRanges,   // Fold what the ranges prove (sign fix-ups).
+  IntRangeOptUnsigned, // Also turn signed ops into unsigned ones.
+} IntRangeOptMode;
+
 extern const std::string modelSizeStr[];
 
 // Common options shared between onnx-mlir and onnx-mlir-opt.
@@ -167,7 +175,7 @@ extern bool onnxOpTransformReport;                            // onnx-mlir only
 extern bool enableParallel;                                   // onnx-mlir only
 extern bool disableCollapse;                                  // onnx-mlir only
 extern bool disableOMPNowait;                                 // onnx-mlir only
-extern bool disableIntRangeOpt;                               // onnx-mlir only
+extern IntRangeOptMode intRangeOpt;                           // onnx-mlir only
 extern int64_t collapseMinParTripCountFloor;                  // common for both
 extern int64_t collapseMinAmortWork;                          // common for both
 extern int64_t collapseMaxForkCount;                          // common for both

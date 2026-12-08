@@ -95,7 +95,7 @@ bool onnxOpTransformReport;                            // onnx-mlir only
 bool enableParallel;                                   // onnx-mlir only
 bool disableCollapse;                                  // onnx-mlir only
 bool disableOMPNowait;                                 // onnx-mlir only
-bool disableIntRangeOpt;                               // onnx-mlir only
+IntRangeOptMode intRangeOpt;                           // onnx-mlir only
 int64_t collapseMinParTripCountFloor;                  // common for both
 int64_t collapseMinAmortWork;                          // common for both
 int64_t collapseMaxForkCount;                          // common for both
@@ -811,14 +811,20 @@ static llvm::cl::opt<bool, true> disableOMPNowaitOpt("disable-omp-nowait",
     llvm::cl::location(disableOMPNowait), llvm::cl::init(false),
     llvm::cl::cat(OnnxMlirOptions), llvm::cl::Hidden);
 
-static llvm::cl::opt<bool, true> disableIntRangeOptOpt("disable-int-range-opt",
+static llvm::cl::opt<IntRangeOptMode, true> intRangeOptOpt("int-range-opt",
     llvm::cl::desc(
-        "Do not run the integer range optimizations after lowering affine\n"
-        "(default=false, i.e. they run). They turn signed divides,\n"
-        "remainders and compares of values proven non-negative, such as the\n"
-        "index recovery of collapsed loops, into unsigned ones."),
-    llvm::cl::location(disableIntRangeOpt), llvm::cl::init(false),
-    llvm::cl::cat(OnnxMlirOptions), llvm::cl::Hidden);
+        "Integer range optimizations after lowering affine, for values\n"
+        "proven non-negative such as the index recovery of collapsed loops:"),
+    llvm::cl::location(intRangeOpt),
+    llvm::cl::values(clEnumValN(IntRangeOptNone, "none", "Do not run them."),
+        clEnumValN(IntRangeOptRanges, "ranges",
+            "Fold what the ranges prove, such as the sign fix-ups of signed\n"
+            "divides and remainders; keep them signed."),
+        clEnumValN(IntRangeOptUnsigned, "unsigned",
+            "Also turn signed divides, remainders and compares into unsigned\n"
+            "ones (default).")),
+    llvm::cl::init(IntRangeOptUnsigned), llvm::cl::cat(OnnxMlirOptions),
+    llvm::cl::Hidden);
 
 // Overrides for the target-derived parallel cost model constants; see
 // src/Dialect/Mlir/MachineModel.hpp for what each one means. A
