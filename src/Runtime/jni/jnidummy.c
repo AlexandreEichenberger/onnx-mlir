@@ -23,4 +23,6 @@ void __dummy_do_not_call__(JNIEnv *env, jclass cls, jobject obj) {
   Java_com_ibm_onnxmlir_OMModel_input_1signature_1jni(NULL, NULL, NULL);
   Java_com_ibm_onnxmlir_OMModel_output_1signature_1jni(NULL, NULL, NULL);
   Java_com_ibm_onnxmlir_OMModel_compilation_1info_1jni(NULL, NULL);
+  /* OMPool's natives (pomp_jni.c) are linked only into models that have pomp:
+     see compileModuleToJniJar in CompilerUtils.cpp. */
 }

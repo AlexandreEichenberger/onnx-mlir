@@ -9,6 +9,7 @@
     - [Feeding Inputs and Retrieving Results](#feeding-inputs-and-retrieving-results)
   - [Write a Python Driver Code](#write-a-Python-driver-code)
   - [Write a Java Driver Code](#write-a-java-driver-code)
+    - [Running with Several Threads (pomp)](#running-with-several-threads-pomp)
 
 # Train Model in PyTorch, Compile using ONNX-MLIR
 
@@ -412,3 +413,46 @@ prediction[8] = 2.9605862E-9
 prediction[9] = 8.650948E-15
 The digit is 0
 ```
+
+### Running with Several Threads (pomp)
+
+A model compiled with `--parallel` runs its loops on several threads. When onnx-mlir is built with `-DONNX_MLIR_USE_POMP=ON`, those threads come from pomp, onnx-mlir's own OpenMP runtime, which uses a pool of threads lent to it by the host. This lets a Java program lend its own Java threads, so that the parallel work runs on threads the JVM manages. The jar then also contains `com.ibm.onnxmlir.OMPool`, which opens the pool and lends it threads:
+
+```java
+import com.ibm.onnxmlir.OMPool;
+...
+  // OMPool.stop() may throw InterruptedException, as it joins threads.
+  public static void main(String[] args) throws InterruptedException {
+    ...
+    // Before the first inference: open the pool and lend it 3 Java threads,
+    // for teams of up to 4 threads (OMP_THREAD_LIMIT or OMP_NUM_THREADS, if
+    // set, take precedence over this 4).
+    int rc = OMPool.start(4);
+    if (rc != OMPool.OK && rc != OMPool.ERR_OPEN)
+      throw new IllegalStateException("OMPool.start failed: " + rc);
+    try {
+      OMTensorList tensorListOut = OMModel.mainGraph(tensorListIn);
+      // ... any number of inferences, from any number of Java threads ...
+    } finally {
+      // Close the pool and join the lent threads.
+      OMPool.stop();
+    }
+    ...
+  }
+```
+
+Compile the model with `--parallel` and run as before:
+
+```
+onnx-mlir -O3 --parallel -EmitJNI mnist.onnx
+javac -cp mnist.jar Mnist.java
+java -cp .:mnist.jar Mnist
+```
+
+Notes:
+
+- Call `OMPool.start` once, before the first inference, and `OMPool.stop` when done: a server keeps the pool open across inferences. `ERR_OPEN` means the pool was already open, and it is used as is.
+- A JVM cannot set environment variables: give settings with `OMPool.setOption`, by the name of the variable (for example `OMPool.setOption("OMP_NUM_THREADS", "4")`), before `start`.
+- For a model compiled without `--parallel`, `OMPool.isSupported()` is false, and `setOption`, `start` and `stop` do nothing: the same driver works for both.
+- On z/OS the pool is used only if the program calls `OMPool.start`; without it, the model runs on one thread. On Linux and macOS, a model compiled with `--parallel` also gets threads without `OMPool`, from `OMP_NUM_THREADS`, as with the C, C++ and Python drivers: pomp then opens a pool of its own threads at the first inference.
+- `OMPool` exists only in builds with `ONNX_MLIR_USE_POMP=ON`. The `Mnist.java` above does not use it, so that it compiles with any build.

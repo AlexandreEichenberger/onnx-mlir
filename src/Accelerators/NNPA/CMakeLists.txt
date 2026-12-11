@@ -45,9 +45,18 @@ endif()
 option(ZDNNX_WITH_OMP "Enable ZDNNX with OMP" OFF)
 if (ZDNNX_WITH_OMP)
   add_compile_definitions(ZDNNX_WITH_OMP)
-  # If LLVM is built with OpenMP enabled, use LLVM's OpenMP.
-  # Otherwise, use GCC's OpenMP.
-  if (OMP_SUPPORTED)
+  # With onnx-mlir's OpenMP runtime (pomp, or LLVM's libomp if LLVM is built
+  # with OpenMP), use it. Otherwise, use GCC's OpenMP.
+  if (OMP_SUPPORTED AND ONNX_MLIR_USE_POMP)
+    # pomp implements the __kmpc_* calls that clang emits, not GCC's GOMP_*.
+    if (NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+      message(FATAL_ERROR "ZDNNX_WITH_OMP with ONNX_MLIR_USE_POMP needs a "
+        "clang C compiler: pomp does not implement GCC's OpenMP calls")
+    endif()
+    set(ZDNNX_WITH_OMP_LLVM 1)
+    add_compile_definitions(ZDNNX_WITH_OMP_LLVM)
+    message(STATUS "zdnnx with OpenMP        : ON (pomp)")
+  elseif (OMP_SUPPORTED)
     set(ZDNNX_WITH_OMP_LLVM 1)
     add_compile_definitions(ZDNNX_WITH_OMP_LLVM)
     message(STATUS "zdnnx with OpenMP        : ON (LLVM's OpenMP)")

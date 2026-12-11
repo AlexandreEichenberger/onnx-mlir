@@ -93,6 +93,13 @@ choose_build_target()
 
 option(ONNX_MLIR_ENABLE_STABLEHLO "Enable StableHLO support." ON)
 option(ONNX_MLIR_ENABLE_JAVA "Set to ON for building the Java runtime, tools, and tests" ON)
+option(ONNX_MLIR_USE_POMP "Use pomp, the minimal pool-based OpenMP runtime, as libompruntime.a instead of LLVM's libomp" OFF)
+
+# pomp needs pthreads: not available on Windows.
+if(WIN32 AND ONNX_MLIR_USE_POMP)
+  set(ONNX_MLIR_USE_POMP OFF CACHE BOOL "" FORCE)
+  message(WARNING "ONNX_MLIR_USE_POMP is not supported on Windows - Disabling it")
+endif()
 
 # Disable StableHLO in standalone mode to reduce dependencies
 # Note: Java/JNI support is compatible with standalone builds as it uses static libraries

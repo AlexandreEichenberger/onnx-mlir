@@ -158,6 +158,12 @@ list(APPEND DEFINITIONS "PRODUCT_VERSION_PATCH=${PRODUCT_VERSION_PATCH}")
 list(APPEND DEFINITIONS "PRODUCT_ID=\"${PRODUCT_ID}\"")
 target_compile_definitions(OMVersion PUBLIC ${DEFINITIONS})
 set_property(SOURCE CompilerUtils.cpp APPEND PROPERTY COMPILE_DEFINITIONS ${DEFINITIONS})
+# With pomp, JNI models compiled with --parallel also link OMPool's natives
+# (see compileModuleToJniJar in CompilerUtils.cpp).
+if(OMP_SUPPORTED AND ONNX_MLIR_USE_POMP)
+  set_property(SOURCE CompilerUtils.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    OM_USE_POMP)
+endif()
 
 # This library only add MLIR/LLVM independent code that is used both in
 # onnx-mlir compiler as well as the OMCompile. The file listed
@@ -255,14 +261,8 @@ if (ONNX_MLIR_ENABLE_JNI)
   add_dependencies(OMCompilerUtils jniruntime)
 endif()
 
-# Find OpenMP headers built by LLVM
-find_path(OPENMP_INCLUDE_DIR
-  NAMES omp.h
-  HINTS
-    ${LLVM_BUILD_BINARY_DIR}/lib/clang/*/include
-  NO_DEFAULT_PATH
-)
-if(OPENMP_INCLUDE_DIR)
+# The OpenMP runtime, if any (see OMP_SUPPORTED in src/CMakeLists.txt).
+if(OMP_SUPPORTED)
   add_dependencies(OMCompilerUtils ompruntime)
 endif()
 

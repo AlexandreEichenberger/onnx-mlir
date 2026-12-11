@@ -18,6 +18,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <regex>
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -650,6 +651,24 @@ static int compileModuleToJniJar(
     return rc;
   llvm::FileRemover jniObjRemover(
       jniObjPath, !keepFiles(KeepFilesOfType::Object));
+  std::vector<std::string> jniLibObjs = {modelObjNameWithExt, jniObjPath};
+
+#ifdef OM_USE_POMP
+  // With --parallel the model has pomp (libompruntime.a): also link OMPool's
+  // natives, which call it. Without, it has neither, and OMPool does nothing.
+  llvm::SmallString<8> pompJniObjDir(outputDir);
+  llvm::sys::path::append(pompJniObjDir, "pomp_jni.c.o");
+  std::string pompJniObjPath = llvm::StringRef(pompJniObjDir).str();
+  std::optional<llvm::FileRemover> pompJniObjRemover;
+  if (enableParallel) {
+    rc = genJniObject(module, jniSharedLibPath, pompJniObjPath);
+    if (rc != CompilerSuccess)
+      return rc;
+    pompJniObjRemover.emplace(
+        pompJniObjPath, !keepFiles(KeepFilesOfType::Object));
+    jniLibObjs.push_back(pompJniObjPath);
+  }
+#endif
 
   llvm::SmallString<8> jniLibDir(outputDir);
   llvm::sys::path::append(jniLibDir, "libmodel");
@@ -663,8 +682,8 @@ static int compileModuleToJniJar(
   { "-z", "noexecstack" }
 #endif
   std::string modelSharedLibPath = getTargetFilename(jniLibBase, EmitLib);
-  rc = genSharedLib(modelSharedLibPath, NOEXECSTACK,
-      {modelObjNameWithExt, jniObjPath}, getCompilerConfig(CCM_SHARED_LIB_DEPS),
+  rc = genSharedLib(modelSharedLibPath, NOEXECSTACK, jniLibObjs,
+      getCompilerConfig(CCM_SHARED_LIB_DEPS),
       getCompilerConfig(CCM_SHARED_LIB_PATH_DEPS));
   if (rc != CompilerSuccess)
     return rc;
