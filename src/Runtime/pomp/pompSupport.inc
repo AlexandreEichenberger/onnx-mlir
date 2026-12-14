@@ -127,7 +127,9 @@ inline void relax() {
 #endif
 }
 
-// Parse a positive integer; return -1 if the string is not one.
+// Parse a non-negative integer at the start of `s`, after blanks; return -1 if
+// `s` does not start with one. If it does, `end` (when not null) gets what
+// follows the number and its blanks; if not, `end` is not set.
 long parseInt(const char *s, const char **end) {
   char *e;
   while (*s == ' ' || *s == '\t')
@@ -139,6 +141,20 @@ long parseInt(const char *s, const char **end) {
     ++e;
   if (end)
     *end = e;
+  return v;
+}
+
+// Parse a string that is only a non-negative integer, with blanks around it;
+// return -1 if it is anything else.
+long parseIntAlone(const char *s) {
+  const char *end;
+  long v = parseInt(s, &end);
+  // Not a number. Test this first: parseInt sets `end` only for a number.
+  if (v < 0)
+    return -1;
+  // Something after the number.
+  if (*end)
+    return -1;
   return v;
 }
 
@@ -283,20 +299,25 @@ inline uint64_t nowNs() {
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return uint64_t(ts.tv_sec) * 1000000000u + uint64_t(ts.tv_nsec);
 }
-POMP_CONSTINIT uint64_t statCounters[kStats] = {};
+POMP_CONSTINIT Atomic<uint64_t> statCounters[kStats];
 inline void stat(StatKind k, uint64_t n = 1) {
-  __atomic_fetch_add(&statCounters[k], n, __ATOMIC_RELAXED);
+  statCounters[k].fetchAdd(n, Order::Relaxed);
 }
+#endif
+// Each macro is the whole of its statement, and without POMP_STATS expands
+// to nothing: never put code that must run inside one.
+#ifdef POMP_STATS
 #define POMP_STAT(k) stat(k)
-#define POMP_STAT_TIME(k, stmt)                                                \
-  do {                                                                         \
-    uint64_t t0_ = nowNs();                                                    \
-    stmt;                                                                      \
-    stat(k, nowNs() - t0_);                                                    \
-  } while (0)
+// Add `n`.
+#define POMP_STAT_N(k, n) stat(k, uint64_t(n))
+// Time the code between the two: START declares `t`, STOP adds the ns since.
+#define POMP_STAT_START(t) uint64_t t = nowNs()
+#define POMP_STAT_STOP(k, t) stat(k, nowNs() - (t))
 #else
 #define POMP_STAT(k) ((void)0)
-#define POMP_STAT_TIME(k, stmt) stmt
+#define POMP_STAT_N(k, n) ((void)0)
+#define POMP_STAT_START(t) ((void)0)
+#define POMP_STAT_STOP(k, t) ((void)0)
 #endif
 
 // A binary flag to sleep on. A post only means "re-check your condition".
@@ -386,13 +407,17 @@ void invoke(
 // Memory
 // -----------------------------------------------------------------------------
 
-// `n` zeroed objects of `size` bytes, line-aligned, or nullptr.
-void *allocLines(size_t n, size_t size) {
-  char *p = static_cast<char *>(calloc(1, n * size + kCacheLine));
+// `x` rounded up to a multiple of the cache line.
+constexpr uintptr_t alignToLine(uintptr_t x) {
+  return (x + kCacheLine - 1) & ~uintptr_t(kCacheLine - 1);
+}
+
+// `bytes` zeroed bytes, line-aligned, or nullptr.
+void *allocLines(size_t bytes) {
+  char *p = static_cast<char *>(calloc(1, bytes + kCacheLine));
   if (!p)
     return nullptr;
-  uintptr_t a = (uintptr_t(p) + kCacheLine - 1) & ~uintptr_t(kCacheLine - 1);
-  return reinterpret_cast<void *>(a);
+  return reinterpret_cast<void *>(alignToLine(uintptr_t(p)));
 }
 
 } // namespace

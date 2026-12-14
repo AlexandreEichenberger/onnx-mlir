@@ -108,7 +108,7 @@ Root *RootRegistry::allocate() {
   int64_t index = int64_t(kMaxThreads) + 2 * int64_t(count_);
   if (uint64_t(index + 1) >= kIdStride)
     fatal("too many host threads running OpenMP regions at once");
-  Root *b = static_cast<Root *>(allocLines(1, sizeof(Root)));
+  Root *b = static_cast<Root *>(allocLines(sizeof(Root)));
   if (!b)
     fatal("cannot allocate the descriptor of a host thread");
   b->thread.init();

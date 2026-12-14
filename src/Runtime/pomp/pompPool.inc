@@ -204,12 +204,9 @@ void Pool::forkChild() {
 // -----------------------------------------------------------------------------
 
 inline void Pool::wakeSleeping(SlotMask workers) {
-#ifdef POMP_STATS
-  stat(kStatRegions);
-  stat(kStatForkPosts, uint64_t(wakeSleepers(sleeping_.load() & workers)));
-#else
-  wakeSleepers(sleeping_.load() & workers);
-#endif
+  POMP_STAT(kStatRegions);
+  [[maybe_unused]] int posts = wakeSleepers(sleeping_.load() & workers);
+  POMP_STAT_N(kStatForkPosts, posts);
 }
 
 // Post to the sleepers among `workers` whose sleeping bit this call clears.
@@ -241,27 +238,22 @@ bool Pool::waitWork(Thread &t, SlotMask self, uint64_t &last) {
   bool adapt = settings.spinAdaptive();
   long maxUs = settings.spinMaxUs();
   uint64_t t0 = adapt ? nowUs() : 0;
+  uint64_t g = last;
   for (SpinBudget spin(adapt ? t.idleSpin_.next(maxUs) : settings.spinUs());
        spin.more();) {
-    uint64_t g = t.epoch(Order::Acquire);
-    if (g != last) {
-      // Thread t got some new work.
-      last = g;
-      if (adapt)
-        t.idleSpin_.update(nowUs() - t0, maxUs);
-      return true;
-    }
+    g = t.epoch(Order::Acquire);
+    if (g != last)
+      break; // Thread t got some new work.
     if (released_.load(Order::Relaxed) & self) {
       // Thread t was just released and will thus leave the pool.
       return false;
     }
     relax();
   }
-  // Sleep: set our bit, then re-check. A waker publishes, then reads
-  // `sleeping`; all seq_cst, so either we see its publish or it sees our
-  // bit: no wake-up is lost.
-  uint64_t g;
-  for (;;) {
+  // Sleep, unless the spin got work: set our bit, then re-check. A waker
+  // publishes, then reads `sleeping`; all seq_cst, so either we see its
+  // publish or it sees our bit: no wake-up is lost.
+  while (g == last) {
     POMP_STAT(kStatIdleSleeps);
     sleeping_.fetchSet(self);
     g = t.epoch();
@@ -347,10 +339,7 @@ void Pool::returnWorkers(SlotMask workers) {
       return;
     // Take back those still idle; others were claimed by the close (which
     // released them) or by a fork (whose join returns them).
-    SlotMask old = busy_.load();
-    do {
-      held = fresh - old;
-    } while (held && !busy_.compareExchangeWeak(old, old | held));
+    held = fresh - busy_.fetchSet(fresh);
   }
 }
 
@@ -421,10 +410,8 @@ void Pool::init() {
 bool Pool::allocate(int n) {
   // One block, never freed: `n` threads, then `n` teams from the next line,
   // for the pool threads; index 0 is unused (roots have their own).
-  size_t tBytes =
-      (size_t(n) * sizeof(Thread) + kCacheLine - 1) & ~size_t(kCacheLine - 1);
-  char *p =
-      static_cast<char *>(allocLines(1, tBytes + size_t(n) * sizeof(Team)));
+  size_t tBytes = alignToLine(size_t(n) * sizeof(Thread));
+  char *p = static_cast<char *>(allocLines(tBytes + size_t(n) * sizeof(Team)));
   if (!p)
     return false;
   Thread *t = reinterpret_cast<Thread *>(p);
@@ -558,10 +545,8 @@ int Pool::enter(int32_t slot) {
 // close, once the current cycle is closed: every idle thread belongs to a
 // closed cycle.
 void Pool::releaseIdle() {
-  SlotMask old = busy_.load(), idle;
-  do {
-    idle = settings.limitSlots() - old - SlotMask::of(0);
-  } while (idle && !busy_.compareExchangeWeak(old, old | idle));
+  SlotMask cand = settings.limitSlots() - SlotMask::of(0);
+  SlotMask idle = cand - busy_.fetchSet(cand);
   if (idle)
     releaseClaimed(idle);
 }

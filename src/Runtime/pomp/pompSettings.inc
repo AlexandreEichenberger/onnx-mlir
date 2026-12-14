@@ -73,17 +73,23 @@ public:
   // numThreads once the limit is fixed; before, OMP_NUM_THREADS's, clamped
   // to the reported limit; 0 if no limit is known.
   int reportedNumThreads(int active) const {
-    return reportedNthreads_[active < kMaxActive ? active : kMaxActive - 1]
-        .load(Order::Relaxed);
+    return reportedNthreads_[levelIndex(active)].load(Order::Relaxed);
   }
   // Slots 0..limit-1.
   SlotMask limitSlots() const { return limitSlots_.load(Order::Relaxed); }
   // Warn once that no limit is known.
   void warnNoLimit();
+  // A reported count for the queries: `n` if known (> 0), else 1, with the
+  // warning of warnNoLimit.
+  int orWarnOne(int n) {
+    if (n > 0)
+      return n;
+    warnNoLimit();
+    return 1;
+  }
   // Default team size of a fork at `active` enclosing active levels.
   int numThreads(int active) const {
-    return nthreads_[active < kMaxActive ? active : kMaxActive - 1].load(
-        Order::Relaxed);
+    return nthreads_[levelIndex(active)].load(Order::Relaxed);
   }
   int maxActive() const { return maxActive_.load(Order::Relaxed); }
   // POMP_SPIN: a fixed spin in us, or -1 for auto, which adapts up to
@@ -131,6 +137,20 @@ private:
   // limitMutex_ by each setter of these, so a query is one load, never a
   // lock, and never mixes two settings.
   void updateReported();
+  // The default team sizes: OMP_NUM_THREADS's, clamped to `lim`. Under
+  // limitMutex_.
+  void storeNthreads(int lim);
+  // OMP_NUM_THREADS's team size at level `i`, clamped to `lim`; `lim` if
+  // unset.
+  int clampedEnvNthreads(int i, int lim) const {
+    int n = envNthreads_[i];
+    return n && n < lim ? n : lim;
+  }
+  // The index, in the per-level arrays, of a level with `active` enclosing
+  // active levels.
+  static int levelIndex(int active) {
+    return active < kMaxActive ? active : kMaxActive - 1;
+  }
 
   Atomic<int> frozen_; // Set by the first open (freeze); under optionMutex_.
   // Serializes setOption (calls, and init's reads of the environment).
@@ -198,9 +218,8 @@ void Settings::init() {
   // OMP_THREAD_LIMIT, if valid, is the limit; nothing is allocated before
   // the first open (see Pool::open).
   if ((s = getenv("OMP_THREAD_LIMIT"))) {
-    const char *end;
-    long v = parseInt(s, &end);
-    if (*end || v < 1 || v > kMaxThreads)
+    long v = parseIntAlone(s);
+    if (v < 1 || v > kMaxThreads)
       fprintf(stderr,
           "pomp: warning: OMP_THREAD_LIMIT=\"%s\" is not in [1, %d], and is "
           "ignored; pomp_open_pool must give the limit\n",
@@ -326,10 +345,8 @@ bool Settings::setNumThreads(const char *s) {
   nthreadsNested_ = n > 1;
   if (sources_[kOptMaxActive] == kDefault)
     maxActive_.store(nthreadsNested_ ? kMaxActive : 1, Order::Relaxed);
-  int lim = limit();
-  if (lim)
-    for (int i = 0; i < kMaxActive; ++i)
-      nthreads_[i].store(vals[i] < lim ? vals[i] : lim);
+  if (int lim = limit())
+    storeNthreads(lim);
   updateReported();
   return true;
 }
@@ -337,9 +354,8 @@ bool Settings::setNumThreads(const char *s) {
 // 1 or 2; 0 means 1 and larger values mean 2. Under limitMutex_ too: rule 2
 // reads it (updateReported).
 bool Settings::setMaxActive(const char *s) {
-  const char *end;
-  long v = parseInt(s, &end);
-  if (v < 0 || *end)
+  long v = parseIntAlone(s);
+  if (v < 0)
     return false;
   ScopedLock<Mutex> lock(limitMutex_);
   maxActive_.store(
@@ -349,9 +365,8 @@ bool Settings::setMaxActive(const char *s) {
 }
 
 bool Settings::setTreeMin(const char *s) {
-  const char *end;
-  long v = parseInt(s, &end);
-  if (v < 0 || *end)
+  long v = parseIntAlone(s);
+  if (v < 0)
     return false;
   treeMin_.store(int(v), Order::Relaxed);
   return true;
@@ -359,7 +374,6 @@ bool Settings::setTreeMin(const char *s) {
 
 // auto, auto:MAX, or a fixed number of us.
 bool Settings::setSpin(const char *s) {
-  const char *end;
   long v;
   while (*s == ' ' || *s == '\t')
     ++s;
@@ -367,8 +381,8 @@ bool Settings::setSpin(const char *s) {
     s += 4;
     long maxUs = kDefaultSpinMaxUs;
     if (*s == ':') {
-      v = parseInt(s + 1, &end);
-      if (v < 0 || *end)
+      v = parseIntAlone(s + 1);
+      if (v < 0)
         return false;
       maxUs = v;
     } else if (*s) {
@@ -378,8 +392,8 @@ bool Settings::setSpin(const char *s) {
     spinUs_.store(-1, Order::Relaxed);
     return true;
   }
-  v = parseInt(s, &end);
-  if (v < 0 || *end)
+  v = parseIntAlone(s);
+  if (v < 0)
     return false;
   spinUs_.store(v, Order::Relaxed);
   return true;
@@ -388,13 +402,15 @@ bool Settings::setSpin(const char *s) {
 void Settings::setLimit(int lim, LimitSource from) {
   ScopedLock<Mutex> lock(limitMutex_);
   limitSource_ = from;
-  for (int i = 0; i < kMaxActive; ++i) {
-    int n = envNthreads_[i];
-    nthreads_[i].store(n && n < lim ? n : lim);
-  }
+  storeNthreads(lim);
   limitSlots_.store(SlotMask::below(lim));
   limit_.store(lim);
   updateReported();
+}
+
+void Settings::storeNthreads(int lim) {
+  for (int i = 0; i < kMaxActive; ++i)
+    nthreads_[i].store(clampedEnvNthreads(i, lim));
 }
 
 // Under limitMutex_: the fixed limit, else rule 2, the product of the team
@@ -410,10 +426,8 @@ void Settings::updateReported() {
     for (int i = 0; i < levels && i < kMaxActive; ++i)
       product *= envNthreads_[i];
     lim = product > kMaxThreads ? kMaxThreads : int(product);
-    for (int i = 0; i < kMaxActive; ++i) {
-      int n = envNthreads_[i];
-      reportedNthreads_[i].store(n && n < lim ? n : lim, Order::Relaxed);
-    }
+    for (int i = 0; i < kMaxActive; ++i)
+      reportedNthreads_[i].store(clampedEnvNthreads(i, lim), Order::Relaxed);
   } else {
     for (int i = 0; i < kMaxActive; ++i)
       reportedNthreads_[i].store(0, Order::Relaxed);

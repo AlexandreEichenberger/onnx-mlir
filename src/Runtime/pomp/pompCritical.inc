@@ -97,9 +97,7 @@ public:
 
   void acquire() {
     uintptr_t me = criticalToken();
-    uint32_t expected = kFree;
-    if (!state_.compareExchange(
-            expected, kHeld, Order::Acquire, Order::Relaxed))
+    if (!tryLock())
       acquireSlow(me);
     owner_.store(me, Order::Relaxed);
   }
@@ -120,6 +118,13 @@ public:
 private:
   enum : uint32_t { kFree = 0, kHeld = 1, kContended = 2 };
 
+  // Free to held, uncontended.
+  bool tryLock() {
+    uint32_t expected = kFree;
+    return state_.compareExchange(
+        expected, kHeld, Order::Acquire, Order::Relaxed);
+  }
+
   void acquireSlow(uintptr_t me) {
     // As in release(): our own token means we hold it, and would deadlock.
     if (owner_.load(Order::Relaxed) == me)
@@ -132,12 +137,8 @@ private:
     SpinBudget spin(
         settings.spinAdaptive() ? settings.spinMaxUs() : settings.spinUs());
     while (spin.more()) {
-      if (state_.load(Order::Relaxed) == kFree) {
-        uint32_t expected = kFree;
-        if (state_.compareExchange(
-                expected, kHeld, Order::Acquire, Order::Relaxed))
-          return;
-      }
+      if (state_.load(Order::Relaxed) == kFree && tryLock())
+        return;
       relax();
     }
     // Sleep. Entered with kContended, as other threads may sleep: the release

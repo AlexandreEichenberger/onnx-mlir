@@ -41,22 +41,23 @@ void emptyShare(T *plower, T *pupper, UT hi, ST incr) {
 template <class T, class ST, class UT>
 void staticInit(int32_t sched, int32_t *plast, T *plower, T *pupper,
     ST *pstride, ST incr, ST chunk) {
+  int32_t lastIgnored;
+  if (!plast)
+    plast = &lastIgnored;
   RegionStack *regions = Thread::currentRegions();
   UT lo = UT(*plower), hi = UT(*pupper), inc = UT(incr);
   if (incr == 0)
     fatal("loop increment of 0");
   sched &= ~kSchModifierMask;
   if (incr > 0 ? (*pupper < *plower) : (*plower < *pupper)) {
-    if (plast)
-      *plast = 0;
+    *plast = 0;
     *pstride = incr;
     return;
   }
   UT nth = regions ? UT(regions->innermostNth()) : 1;
   UT tid = regions ? UT(regions->innermostTid()) : 0;
   if (nth == 1) {
-    if (plast)
-      *plast = 1;
+    *plast = 1;
     *pstride = ST(incr > 0 ? hi - lo + 1 : hi - lo - 1);
     return;
   }
@@ -76,8 +77,7 @@ void staticInit(int32_t sched, int32_t *plast, T *plower, T *pupper,
   if (trip == 0) {
     if (tid != 0)
       emptyShare(plower, pupper, hi, incr);
-    if (plast)
-      *plast = tid == 0;
+    *plast = tid == 0;
     *pstride = ST(hi - lo);
     return;
   }
@@ -87,15 +87,13 @@ void staticInit(int32_t sched, int32_t *plast, T *plower, T *pupper,
         *pupper = *plower = T(lo + tid * inc);
       else
         emptyShare(plower, pupper, hi, incr);
-      if (plast)
-        *plast = (tid == trip - 1);
+      *plast = (tid == trip - 1);
     } else {
       UT small = trip / nth, extras = trip % nth;
       lo += inc * (tid * small + (tid < extras ? tid : extras));
       *plower = T(lo);
       *pupper = T(lo + small * inc - (tid < extras ? 0 : inc));
-      if (plast)
-        *plast = (tid == nth - 1);
+      *plast = (tid == nth - 1);
     }
     *pstride = ST(trip);
   } else {
@@ -119,7 +117,6 @@ void staticInit(int32_t sched, int32_t *plast, T *plower, T *pupper,
       *plower = T(lo);
       *pupper = T(lo + span - inc);
     }
-    if (plast)
-      *plast = (tid == (nchunks - 1) % nth);
+    *plast = (tid == (nchunks - 1) % nth);
   }
 }

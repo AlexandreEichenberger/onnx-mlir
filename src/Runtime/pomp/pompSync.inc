@@ -58,22 +58,12 @@ private:
 // an oversubscribed waitee gets its CPU back once the waiter sleeps.
 template <class Cond>
 void TeamWait::until(Thread &self, Cond cond) {
-  bool adapt = settings.spinAdaptive();
-  long maxUs = settings.spinMaxUs();
   // A wait that is already over costs no clock read.
   if (cond())
     return;
+  bool adapt = settings.spinAdaptive();
+  long maxUs = settings.spinMaxUs();
   uint64_t t0 = adapt ? nowUs() : 0;
-  struct Update {
-    bool adapt;
-    long maxUs;
-    uint64_t t0;
-    AdaptiveSpin &spin;
-    ~Update() {
-      if (adapt)
-        spin.update(nowUs() - t0, maxUs);
-    }
-  } update{adapt, maxUs, t0, self.teamSpin_};
   SpinBudget spin(adapt ? self.teamSpin_.next(maxUs) : settings.spinUs());
   SlotMask meMask = SlotMask::of(self.slot());
   while (!cond()) {
@@ -97,6 +87,8 @@ void TeamWait::until(Thread &self, Cond cond) {
     // Woken, or a stale post: re-check.
     self.waitPost();
   }
+  if (adapt)
+    self.teamSpin_.update(nowUs() - t0, maxUs);
 }
 
 // The sleepers among `slots` whose bit this call cleared, to post to.

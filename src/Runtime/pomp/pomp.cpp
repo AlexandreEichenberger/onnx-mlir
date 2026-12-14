@@ -98,11 +98,18 @@ constexpr long kSpinFloorUs = 2;
 constexpr long kSpinClockStride = 64;
 constexpr long kYieldSpin = 4096; // spinUntil iterations before yield.
 
+// IBM Z: Linux on Z or z/OS.
+#if defined(__s390x__) || defined(__MVS__)
+#define POMP_TARGET_Z 1
+#else
+#define POMP_TARGET_Z 0
+#endif
+
 // Teams of at least this many threads use the tree barrier, smaller ones the
 // central one (POMP_TREE_BARRIER overrides). On z17 the tree is 41-70% faster
 // from 16 threads, on par at 8; on Apple M-series it is slower at every size.
 // Unmeasured targets keep the central barrier. See POMP.md.
-#if defined(__s390x__) || defined(__MVS__)
+#if POMP_TARGET_Z
 constexpr int kDefaultTreeBarrier = 5;
 #else
 constexpr int kDefaultTreeBarrier = kMaxThreads + 1; // Never.
@@ -110,7 +117,7 @@ constexpr int kDefaultTreeBarrier = kMaxThreads + 1; // Never.
 constexpr int kTreeArity = 4;
 
 // Size of a cache line, for alignment and padding.
-#if defined(__s390x__) || defined(__MVS__)
+#if POMP_TARGET_Z
 constexpr int kCacheLine = 256;
 #elif defined(__aarch64__) && defined(__APPLE__)
 constexpr int kCacheLine = 128;
@@ -242,7 +249,7 @@ int pomp_get_stats(unsigned long long *counts, int n) {
 #ifdef POMP_STATS
   int k = n < kStats ? n : kStats;
   for (int i = 0; i < k; ++i)
-    counts[i] = __atomic_load_n(&statCounters[i], __ATOMIC_RELAXED);
+    counts[i] = statCounters[i].load(Order::Relaxed);
   return k;
 #else
   (void)counts;
@@ -385,20 +392,12 @@ int omp_in_parallel(void) { return omp_get_active_level() > 0; }
 int omp_get_max_threads(void) {
   int active = omp_get_active_level();
   ensureInit();
-  int n = settings.reportedNumThreads(active);
-  if (n > 0)
-    return n;
-  settings.warnNoLimit();
-  return 1;
+  return settings.orWarnOne(settings.reportedNumThreads(active));
 }
 
 int omp_get_thread_limit(void) {
   ensureInit();
-  int n = settings.reportedLimit();
-  if (n > 0)
-    return n;
-  settings.warnNoLimit();
-  return 1;
+  return settings.orWarnOne(settings.reportedLimit());
 }
 
 int omp_get_max_active_levels(void) {

@@ -234,9 +234,15 @@ public:
   // Sleep.
   void post() {
     POMP_STAT(kStatPosts);
-    POMP_STAT_TIME(kStatPostNs, post_.post());
+    POMP_STAT_START(t0);
+    post_.post();
+    POMP_STAT_STOP(kStatPostNs, t0);
   }
-  void waitPost() { POMP_STAT_TIME(kStatSleepNs, post_.wait()); }
+  void waitPost() {
+    POMP_STAT_START(t0);
+    post_.wait();
+    POMP_STAT_STOP(kStatSleepNs, t0);
+  }
   void clearPost() { post_.clear(); }
 
   // Take this slot if no thread is in the pool as it; `observed` gets the
