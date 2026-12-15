@@ -12,14 +12,14 @@
 # ------------
 # Tests (pass or fail):
 #
-#   make check-pomp          Quick tests, about 1 second. 22 tests at 4
+#   make check-pomp          Quick tests, about 1 second. 24 tests at 4
 #                            threads: OpenMP loops, nesting, barriers,
 #                            critical, the host protocol, auto-open, and
 #                            IRBuilder code. Also run by make check-unittest.
 #
 #   make check-pomp-all      All tests, a few minutes. The same programs, every
 #                            scenario, at 1 to 17 threads and every barrier and
-#                            spin setting: 2255 tests.
+#                            spin setting: 2269 tests.
 #
 #   make check-pomp-sweep    Exhaustive, a long time. Runs run_sweep.sh: the
 #                            same tests at 1 to 64 threads, with more
@@ -96,11 +96,14 @@ set_target_properties(check-pomp check-pomp-all PROPERTIES
 #   tls  : __thread slot, no auto-open (libompruntime.a on z/OS)
 #   key  : pthread-key slot, no auto-open
 #   auto : __thread slot, auto-open (libompruntime.a elsewhere)
+#   stats: __thread slot, no auto-open, with pomp's counters (POMP_STATS), for
+#          the host tests that check them (Root reuse)
 set(POMP_TEST_VARIANTS tls key)
 add_pomp_library(pomp_tls)
 add_pomp_library(pomp_key POMP_USE_PTHREAD_KEY)
 add_pomp_library(pomp_auto POMP_AUTO_OPEN=1)
-set_target_properties(pomp_tls pomp_key pomp_auto PROPERTIES
+add_pomp_library(pomp_stats POMP_STATS)
+set_target_properties(pomp_tls pomp_key pomp_auto pomp_stats PROPERTIES
   EXCLUDE_FROM_ALL TRUE)
 
 # The tests are C programs, linked with the C driver and without any C++
@@ -119,9 +122,11 @@ function(add_pomp_test_executable name source lib)
 endfunction()
 
 # Host protocol scenarios (POMP.md): plain C, no OpenMP compiler needed.
-foreach(v tls key auto)
+foreach(v tls key auto stats)
   add_pomp_test_executable(pomp_host_test_${v} pomp_host_test.c pomp_${v})
 endforeach()
+# The counters must be there (see roots_allocated).
+target_compile_definitions(pomp_host_test_stats PRIVATE POMP_TEST_STATS)
 
 # pomp_test and pomp_irbuilder_test need OpenMP pragmas compiled by clang,
 # which calls __kmpc_* entry points, with pomp's omp.h. Apple's clang has no
@@ -237,6 +242,11 @@ foreach(v ${POMP_TEST_VARIANTS})
   add_pomp_test(${v}.host.nolimit ${q} ${h} ENV POMP_SPIN=0 ARGS nolimit 20 4)
 endforeach()
 add_pomp_test(auto.host.auto pomp-quick pomp_host_test_auto ENV ${L4} ARGS auto)
+# Root reuse, counted.
+add_pomp_test(stats.host.rootchurn pomp-quick pomp_host_test_stats
+  ENV ${L4} ARGS rootchurn)
+add_pomp_test(stats.host.latepost pomp-quick pomp_host_test_stats
+  ENV ${L4} POMP_SPIN=0 ARGS latepost 20)
 
 # All the tests: those of run_sweep.sh, over a smaller matrix and with fewer
 # regions. Each configuration is named <variant>.L<limit>.tb<tree barrier>.
@@ -343,6 +353,15 @@ foreach(L ${POMP_ALL_LIMITS})
     ENV OMP_THREAD_LIMIT=${L} POMP_SPIN=0 ARGS auto exit)
 endforeach()
 add_pomp_test(auto.nolimit.host.auto pomp-all pomp_host_test_auto ARGS auto)
+# Root reuse, counted, at every limit (limit 1 has no pool thread: the roots'
+# regions run alone, and still take and return Roots).
+foreach(L ${POMP_ALL_LIMITS})
+  set(h pomp_host_test_stats)
+  add_pomp_test(stats.L${L}.host.rootchurn pomp-all ${h}
+    ENV OMP_THREAD_LIMIT=${L} ARGS rootchurn)
+  add_pomp_test(stats.L${L}.s0.host.latepost pomp-all ${h}
+    ENV OMP_THREAD_LIMIT=${L} POMP_SPIN=0 ARGS latepost 100)
+endforeach()
 
 # run_sweep.sh, with this build's C compiler (which compiles pomp.cpp as C++,
 # as CMake does) and OpenMP flags.

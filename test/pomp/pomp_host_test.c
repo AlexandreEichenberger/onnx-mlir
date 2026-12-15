@@ -613,9 +613,18 @@ static void *churn_host(void *arg) {
   return NULL;
 }
 
+// Roots allocated so far (pomp_get_stats), or -1 if pomp has no counters.
+// Built with -DPOMP_TEST_STATS, the test links a pomp built with
+// -DPOMP_STATS, and the counters must be there: otherwise the checks of Root
+// reuse below would pass without checking anything.
 static long roots_allocated(void) {
   unsigned long long c[8];
-  return pomp_get_stats(c, 8) == 8 ? (long)c[7] : -1;
+  if (pomp_get_stats(c, 8) == 8)
+    return (long)c[7];
+#ifdef POMP_TEST_STATS
+  CHECK(0 && "pomp built without -DPOMP_STATS");
+#endif
+  return -1;
 }
 
 static void test_rootchurn(long cycles) {
@@ -631,12 +640,14 @@ static void test_rootchurn(long cycles) {
     for (int k = 0; k < ROOTS_WIDTH; ++k)
       pthread_join(b[k], NULL);
   }
+  // This thread's Root, and one per host thread alive at once: those of
+  // ended threads are reused, so the count does not grow with the cycles.
   long blocks = roots_allocated();
   CHECK(blocks < 0 || blocks <= 1 + ROOTS_WIDTH);
   CHECK(pomp_close_pool() == POMP_OK);
   host_stop();
-  printf("rootchurn: %ld cycles, %ld Roots, errors %ld\n", cycles, blocks,
-      errors);
+  printf(
+      "rootchurn: %ld cycles, %ld Roots, errors %ld\n", cycles, blocks, errors);
 }
 
 // -----------------------------------------------------------------------------
@@ -680,9 +691,14 @@ static void test_latepost(long cycles) {
     pthread_create(&b, NULL, latepost_host, (void *)(intptr_t)3);
     pthread_join(b, NULL);
   }
+  // The test's premise: each host thread took the Root of the one before.
+  // This thread runs no region, so there is one Root in all.
+  long blocks = roots_allocated();
+  CHECK(blocks < 0 || blocks == 1);
   CHECK(pomp_close_pool() == POMP_OK);
   host_stop();
-  printf("latepost: %ld cycles, errors %ld\n", cycles, errors);
+  printf(
+      "latepost: %ld cycles, %ld Roots, errors %ld\n", cycles, blocks, errors);
 }
 
 // -----------------------------------------------------------------------------
