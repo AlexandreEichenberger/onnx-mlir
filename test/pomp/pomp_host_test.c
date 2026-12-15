@@ -72,15 +72,11 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "../pomp.h"
+#include "omp.h"
+#include "pomp.h"
 
-int omp_get_thread_num(void);
-int omp_get_num_threads(void);
-int omp_get_level(void);
-int omp_get_max_threads(void);
-int omp_get_max_active_levels(void);
-int omp_get_thread_limit(void);
-int omp_get_active_level(void);
+// The entry points that code compiled with -fopenmp calls; no header declares
+// them.
 int32_t __kmpc_global_thread_num(void *loc);
 void __kmpc_push_num_threads(void *loc, int32_t gtid, int32_t nth);
 void __kmpc_barrier(void *loc, int32_t gtid);

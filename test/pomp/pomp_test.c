@@ -62,7 +62,7 @@
 #include <time.h>
 
 #ifdef POMP
-#include "../pomp.h"
+#include "pomp.h"
 #endif
 
 static int num_threads = 4;

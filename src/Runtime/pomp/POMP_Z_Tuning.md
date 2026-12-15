@@ -1,11 +1,11 @@
 # Tuning pomp on Linux on Z
 
 The current best understanding of pomp's performance on Z, organized by topic. How to run the
-tools: [test/ZBENCH.md](test/ZBENCH.md).
+tools: [test/pomp/MICROBENCH.md](../../../test/pomp/MICROBENCH.md).
 
 > **Instructions for updating this file with new measurements.** This is a living document, not
 > a log. Please add a summary of any new experiments below. When given new output (usually a
-> `run_z.sh` log):
+> `run_bench.sh` log):
 >
 > 1. Integrate the results into the topic section they belong to. If a section is marked
 >    "not yet run on Z", fill it in with the Z results and its conclusions.
@@ -18,8 +18,8 @@ tools: [test/ZBENCH.md](test/ZBENCH.md).
 > 6. Keep the commit list under "Setup" current. Note a number that moves by more than about 5%
 >    between runs only if it changes a conclusion.
 >
-> "Section N" means a section of this file; a section of `pomp_zbench`'s output is
-> "zbench part N".
+> "Section N" means a section of this file; a section of `pomp_microbench`'s output is
+> "microbench part N".
 
 ## Summary
 
@@ -63,8 +63,8 @@ What an app should do on Z:
 ## Setup
 
 - Machine: Linux on Z LPAR, 106 CPUs (0–105), all in one drawer.
-- Tools: `test/run_z.sh` builds pomp from source, checks it against libomp (552 stress runs, no
-  failure; digests match libomp's), times both runtimes, then runs `test/pomp_zbench`.
+- Tools: `test/pomp/run_bench.sh` builds pomp from source, checks it against libomp (552 stress runs, no
+  failure; digests match libomp's), times both runtimes, then runs `test/pomp/pomp_microbench`.
 - libomp: onnx-mlir's `libompruntime.a`, always built as Release, so the comparison is fair.
   Its wait policy in all timings: `KMP_BLOCKTIME=200` (spin 200 ms, then sleep).
 - Numbers come from runs at pomp commits fbae69c24, 7d6fe3917, aa1111068 and 4f8cb8704, with
@@ -105,7 +105,7 @@ change, the default was a fixed 5 µs. Up to commit 4f8cb8704 it counted iterati
 waits called `sched_yield` after 4096 of them; numbers from those runs say "iterations". **`KMP_BLOCKTIME`**
 (libomp): time spent spinning before sleeping (`200` = 200 ms, `20us`, `0` = sleep at once).
 
-Fork/join designs timed in `pomp_zbench` (zbench parts 4 and 6). All workers spin while waiting.
+Fork/join designs timed in `pomp_microbench` (microbench parts 4 and 6). All workers spin while waiting.
 
 | Design | Wake-up | Join |
 |---|---|---|
@@ -116,14 +116,14 @@ Fork/join designs timed in `pomp_zbench` (zbench parts 4 and 6). All workers spi
 
 ## 1. The machine
 
-| Operation (zbench part 1, uncontended) | ns |
+| Operation (microbench part 1, uncontended) | ns |
 |---|---|
 | load, store (seq_cst included), seq_cst fence | 0.24 |
 | `fetch_add`, `fetch_or`, `fetch_and`, `fetch_xor` | 1.27 |
 | compare-and-swap | 1.66 |
 | exchange | 1.81 |
 
-| One-way line transfer from CPU 0 (zbench part 2) | ns |
+| One-way line transfer from CPU 0 (microbench part 2) | ns |
 |---|---|
 | SMT sibling (CPU 1) | 42 |
 | another core of the chip (CPUs 2–11) | 36–40 |
@@ -184,7 +184,7 @@ T=2, both threads pinned, the worker by distance from the leader (overhead, µs)
 
 ## 4. Fork/join design
 
-Region time in µs (zbench part 4, `pinned`, empty body unless noted):
+Region time in µs (microbench part 4, `pinned`, empty body unless noted):
 
 | Design | T=4 | 8 | 16 | 16, body of 2000 iterations |
 |---|---|---|---|---|
@@ -213,13 +213,13 @@ Region time in µs (zbench part 4, `pinned`, empty body unless noted):
 | One shared wake word that every worker polls (one XOR per region) | 0.69–0.72 against 0.68 µs | No faster than a word per worker on Z, unlike the Mac |
 | Shared counter for the join | 0.95–1.06 against 0.68 µs | Arrivals serialize on one line |
 | 4-ary tree wake-up and join (E, libomp-like) | 0.67–0.71 µs | About F, behind I (0.38–0.41) |
-| `sched_yield` while spinning (SMT mitigation, zbench part 7) | sibling 1.21–1.40x slower | No better than plain spinning |
-| 64-iteration backoff between polls (zbench part 7) | sibling 1.16–1.21x slower | Recovers only about a third of the slowdown |
+| `sched_yield` while spinning (SMT mitigation, microbench part 7) | sibling 1.21–1.40x slower | No better than plain spinning |
+| 64-iteration backoff between polls (microbench part 7) | sibling 1.16–1.21x slower | Recovers only about a third of the slowdown |
 | libomp `OMP_PLACES=cores OMP_PROC_BIND=spread` | as slow as `free` | Spreads the team over chips on purpose |
 
 ## 5. SMT interference
 
-zbench part 7: one thread computes on CPU 0 while a partner waits; the time against the thread
+microbench part 7: one thread computes on CPU 0 while a partner waits; the time against the thread
 alone.
 
 | Partner on | asleep | spins (as pomp) | spins and yields (as libomp) | spins with a backoff |
@@ -240,7 +240,7 @@ alone.
 
 The question: a thread that waits at a join or a barrier can spin, which saves the 1–4 µs of a
 wake-up, or sleep. Section 5 shows that a spinning thread slows its SMT sibling. With real work,
-which costs more? `pomp_test imbal` (run by `run_z.sh`) measures it:
+which costs more? `pomp_test imbal` (run by `run_bench.sh`) measures it:
 
 - In each region, even tids run LONG passes of work and odd tids SHORT ones (one pass scales 1024
   floats, about 0.08 µs): 250/25 passes (long work about 20 µs alone) and 2500/250 (about
@@ -341,7 +341,7 @@ Conclusions:
   sleep in every region. Once some sleep, the leader posts to each (about 0.6 µs each, in turn),
   and the last one runs about 2 µs later: the next wait exceeds 5 µs, so they sleep again. At T=8
   it never starts. A spin of 20 µs breaks it at one level, 100 µs in nested 8x8.
-- **A faster wake-up mechanism helps little** (zbench part 8, pinned): one post costs 370–570 ns
+- **A faster wake-up mechanism helps little** (microbench part 8, pinned): one post costs 370–570 ns
   to the poster, and the sleeper runs 1.6–2.4 µs after it, with a mutex and condition (pomp's
   `Post`) as with a futex (5–10% faster). Waking 15 sleepers, the last runs 10.3 µs after the
   first post when posted in turn, 8.8 µs through a 4-ary tree, 8.1 µs with a futex tree. The
@@ -389,7 +389,7 @@ Conclusions:
   to 5.6x (region) and 11x (barrier) faster. Compare each runtime at its own best placement.
 - Calling "thread *t* on CPU *t*" just "pinned": it packs two threads per core, so it mixes
   sharing a core with being near. Name the placement, and vary one factor at a time.
-- Taking a zbench design for pomp without matching pomp's data layout: zbench F used two lines
+- Taking a microbench design for pomp without matching pomp's data layout: microbench F used two lines
   per worker against pomp's one, and overstated pomp's wake loop 3x.
 - Trusting Mac results for Z: prefetching and the shared wake word won on the Mac, not on Z, and
   the Mac cannot pin threads.
@@ -403,11 +403,11 @@ Conclusions:
   slower for that reason. Make sure waiters are asleep or on other cores.
 - Relying on empty-region timings for wait policy: nothing computes while threads spin, so SMT
   interference is invisible. Use uneven-work tests (section 6).
-- Calling the time for a wake-up to arrive a latency: it includes the wake loop. Use zbench
+- Calling the time for a wake-up to arrive a latency: it includes the wake loop. Use microbench
   part 2 (ping-pong) for latencies.
 - Judging a wait policy by its spin count: `POMP_SPIN` iterations last very different times in
   pool and barrier waits. Express spin limits as time, and check where a thread actually sleeps.
-- Reusing `run_z.sh`'s results directory across versions: a stale result file entered the
+- Reusing `run_bench.sh`'s results directory across versions: a stale result file entered the
   best-of summary once. The script now clears it at each run.
 - Concluding from one run of libomp `free`: its numbers move 10–15% from run to run.
 - Assuming an SMT sibling is closer: on Z it is no closer than another core of the chip (42

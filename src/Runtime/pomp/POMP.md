@@ -273,9 +273,9 @@ host normally. A thread joins a cycle only by calling `pomp_enter_pool` after th
 
 ### Supported scenarios
 
-Each scenario has a test in `test/pomp_host_test.c`. All of them pass at thread limits 2, 3, 4,
+Each scenario has a test in `test/pomp/pomp_host_test.c`. All of them pass at thread limits 2, 3, 4,
 8 and 16, with `POMP_SPIN` 0 and `auto` and both barrier kinds, with the `__thread` and the
-pthread-key builds; `run_z.sh` also runs limit 17 and `POMP_SPIN` 5 and 200000. They run clean
+pthread-key builds; `run_bench.sh` also runs limit 17 and `POMP_SPIN` 5 and 200000. They run clean
 under ThreadSanitizer.
 
 **S1. Fresh threads per inference, killed after use** (`fresh`).
@@ -651,7 +651,7 @@ Reading the table against the cost model above:
 
 ### Measurements on z17 (Linux on Z), and the design choices they decided
 
-Measured with `test/pomp_zbench.c` (see `test/ZBENCH.md`) on an IBM z17 (machine type 9175,
+Measured with `test/pomp/pomp_microbench.c` (see `test/pomp/MICROBENCH.md`) on an IBM z17 (machine type 9175,
 5.5 GHz) LPAR: 106 CPUs = 53 cores × SMT2, all in one drawer. The compiler was gcc 13.3 with
 `-march=native`, and threads were pinned. Each figure is the median of 3 runs of 50000
 regions or barriers.
@@ -684,7 +684,7 @@ need the threads' topology, which z/OS may not expose, so it is on hold.
 
 pomp now combines its existing per-worker epoch wake-up with the done-flag join. That exact
 pair was not in the benchmark. It is expected to match C because the two wake-ups, A and B,
-cost the same on z; `pomp_zbench` on the new pomp would confirm it.
+cost the same on z; `pomp_microbench` on the new pomp would confirm it.
 
 On z, the join dominates and the wake-up does not. Replacing the counter join with done flags
 (A or B → C) saves 28% at 16 threads, 45% at 32 and 51% at 64. An XOR activate word alone (B)
@@ -1063,7 +1063,7 @@ state, never by an argument taken as is:
   to 0, runs on tid 0; libomp divides by zero there (chunked). An empty share never wraps
   around to the whole range. Otherwise the results are libomp's.
 
-`test/` contains no test of this; it was checked with an adversarial driver under ASan and
+`test/pomp/` contains no test of this; it was checked with an adversarial driver under ASan and
 UBSan (bad slots, limits, `gtid`s, `num_threads` and loop bounds), and against libomp at the
 ends of every IV type.
 
@@ -1090,8 +1090,25 @@ about 400 bytes of pomp frames.
 
 ## Testing
 
-Tests are in `test/`. Each test program builds against both pomp (`-DPOMP`, with threads
-entering the pool standing in for the host) and libomp, so their outputs can be compared.
+Tests are in `test/pomp/` of onnx-mlir (paths below are from the onnx-mlir root). Each test
+program builds against both pomp (`-DPOMP`, with threads entering the pool standing in for the
+host) and libomp, so their outputs can be compared.
+
+In an onnx-mlir build with `ONNX_MLIR_USE_POMP=ON` (and tests), they are ctest tests, run
+against pomp libraries built for the tests (`__thread` and pthread-key slots, without
+auto-open; and with auto-open for `auto`), whatever `ONNX_MLIR_POMP_AUTO_OPEN` is:
+
+- `make check-pomp`: about 20 representative tests at limit 4, in about a second;
+  `check-unittest` runs them too.
+- `make check-pomp-all`: every correctness test below at limits 1, 2, 3, 4, 8 and 17,
+  `POMP_TREE_BARRIER` 2, 5 and 65, `POMP_SPIN` 0, 200000 and `auto`, and both thread-slot
+  variants, with fewer regions than `run_sweep.sh` (2181 tests, 2.5 minutes on 8 jobs, macOS arm64).
+- `make check-pomp-sweep`: `test/pomp/run_sweep.sh`, with the build's compiler.
+- `make bench-pomp`: `test/pomp/run_bench.sh` (timings against libomp, and `pomp_microbench`);
+  `make bench-pomp-micro`: `pomp_microbench` alone. These print timings and do not fail.
+
+Without pomp there are no pomp tests. The `pomp_test` and `pomp_irbuilder_test` programs need
+clang (or Apple clang).
 
 | Test | Checks | Result (macOS arm64, 18 cores) |
 |---|---|---|
@@ -1100,23 +1117,25 @@ entering the pool standing in for the host) and libomp, so their outputs can be 
 | `pomp_test stress N` | Many regions of varying size with a barrier | 200000 regions, no errors, at `POMP_SPIN` 200000, 50 and 0 (iterations, before it became µs); on z now 0, 5 and 200000 µs |
 | `pomp_test barriers N` | 1–5 barrier pairs per region, team sizes 1 to the limit: after each barrier, every thread must see every other thread's write from before it | No errors at limits 1, 2, 3, 4, 5, 8, 16 and 17, with `POMP_TREE_BARRIER` 0, 2, 5 and 65; also under ThreadSanitizer |
 | `pomp_test cycles N` | Enter, run 10 regions, close: the per-inference pattern | 20000 cycles, no errors; about 200 µs per cycle at limit 8, mostly `pthread_create`/`join` in the test host |
-| `pomp_test bench`, `loop`, `nestbench N n1 n2` | Timings: empty fork/join and barrier; one loop region; an outer team of n1 whose members each fork n2 threads for a loop. `POMP_TEST_CPUS` pins thread t to the t-th CPU listed, for pomp and libomp alike | See `test/run_z.sh`, which runs them against libomp |
+| `pomp_test bench`, `loop`, `nestbench N n1 n2` | Timings: empty fork/join and barrier; one loop region; an outer team of n1 whose members each fork n2 threads for a loop. `POMP_TEST_CPUS` pins thread t to the t-th CPU listed, for pomp and libomp alike | See `test/pomp/run_bench.sh`, which runs them against libomp |
 | `pomp_host_test <scenario>` | Host protocol scenarios S1–S23 above, and `latency` (leader time in `pomp_close_pool`) | All pass at limits 2, 3, 4, 8 and 16, `POMP_SPIN` 0 and `auto`, both barrier kinds, both thread-slot variants (774 runs); `latepost` also 3000 cycles at limits 2 to 16; no ThreadSanitizer reports. Limit 1 is not a supported test configuration: `late` and `swap` assume a slot 1 exists |
 | `pomp_host_test fork` | S25: a child forked before any open (full teams), with the pool open (idle, and with another root's team running): one thread, open refused, no join; a fork inside a region by the leader and a worker aborts the child | No errors at limits 2, 3, 8 and 16, `POMP_SPIN` 0 and `auto`, both barrier kinds, both thread-slot variants (macOS arm64). With `-DPOMP_ATFORK=0` the child hangs, or aborts in the join |
 | `pomp_host_test auto` | S26, with pomp built with `POMP_AUTO_OPEN=1`: the first region opens the pool, later ones get full teams, host opens find it open, a forked child stays on one thread; without a limit, one thread and no pool; with `exit`, the process exits while another thread's team runs | No errors at limits 2, 4, 8, 16 and 18, and with `OMP_NUM_THREADS=4` alone (macOS arm64); the first region has a full team in every run; the exit inside a team returns |
 | `pomp_irbuilder_test` | Code from `-fopenmp-enable-irbuilder`, the OpenMPIRBuilder path MLIR uses, which calls `__kmpc_global_thread_num` on workers | Correct at limits 1, 4, 18; also with `POMP_USE_PTHREAD_KEY` |
-| `test/run_sweep.sh` | Builds both thread-slot variants and runs the tests above (except the timings) at limits 1 to 64, `POMP_TREE_BARRIER` 2, 5 and 65, `POMP_SPIN` 0 and 200000 (µs since the change; the 3228 runs below were with iterations); at 1 active level, and at 2 (`barriers2`, `lockstep`, `nested`, `nestbench` shapes 2x2 to 8x8, host `nest` and `steal`) | 3228 runs, no failures |
+| `test/pomp/run_sweep.sh` | Builds both thread-slot variants and runs the tests above (except the timings) at limits 1 to 64, `POMP_TREE_BARRIER` 2, 5 and 65, `POMP_SPIN` 0 and 200000 (µs since the change; the 3228 runs below were with iterations); at 1 active level, and at 2 (`barriers2`, `lockstep`, `nested`, `nestbench` shapes 2x2 to 8x8, host `nest` and `steal`) | 3228 runs, no failures |
 | ThreadSanitizer | `static`, `nested` (both nesting modes), `stress`, `barriers`, `cycles`, and all of `pomp_host_test`, with both barrier kinds and `POMP_SPIN` 0 and 30 (iterations, before it became µs) | No reports |
 
 Measured costs against libomp are in "Cost compared with libomp" in the example section above.
 
 ## Building outside onnx-mlir
 
+From this directory, with `T=../../../test/pomp`:
+
 ```sh
 clang++ -O2 -std=c++17 -nostdinc++ -fno-exceptions -fno-rtti -fno-threadsafe-statics -c pomp.cpp
-clang -O2 -fopenmp -Iinclude -DPOMP -c test/pomp_test.c && clang pomp_test.o pomp.o -o pomp_test
+clang -O2 -fopenmp -Iinclude -I. -DPOMP -c $T/pomp_test.c && clang pomp_test.o pomp.o -o pomp_test
 OMP_THREAD_LIMIT=8 ./pomp_test static
-clang -O2 test/pomp_host_test.c pomp.o -o pomp_host_test
+clang -O2 -Iinclude -I. $T/pomp_host_test.c pomp.o -o pomp_host_test
 OMP_THREAD_LIMIT=8 ./pomp_host_test reuse
 ./pomp_host_test nolimit 100 8       # without OMP_THREAD_LIMIT: the limit comes from the open
 ```
@@ -1131,7 +1150,7 @@ libomp's spin waits call `sched_yield` once every 512 spins by default on Linux
 and its team waits then yielded on every spin after 4096 (since removed: waits now spin for
 `POMP_SPIN` µs without yielding). As pomp loses about 2.8× from pinned to
 free threads where libomp loses nothing, a `POMP_YIELD=N` setting made every wait yield once
-every N spins. Measured on z17 with `test/run_z.sh` (µs, median of 5 runs):
+every N spins. Measured on z17 with `test/pomp/run_bench.sh` (µs, median of 5 runs):
 
 | Region overhead | pomp | N=512 | N=64 | libomp |
 |---|---|---|---|---|
@@ -1164,10 +1183,10 @@ difference at 2 to 16 threads, the team sizes onnx-mlir uses, and helped only at
 | libomp | 0.89 | 1.66 | 2.49 | 3.21 | 5.18 |
 
 The shared wake-up word is the reason: on z, a line that one thread writes and many read is
-expensive, as for the barrier's broadcast release above. `pomp_zbench` shows it: design F
+expensive, as for the barrier's broadcast release above. `pomp_microbench` shows it: design F
 (pomp's wake-up) beats C (the XOR word) up to 16 threads, 0.48 against 0.67 µs at 16. Skipping
 the assignment writes helps a little, but not enough for its extra state, so the simpler fork is
-kept. The libomp column used `OMP_PROC_BIND=close` with pomp unpinned; `test/run_z.sh` now
+kept. The libomp column used `OMP_PROC_BIND=close` with pomp unpinned; `test/pomp/run_bench.sh` now
 times both runtimes with the same placement.
 
 ## Open items

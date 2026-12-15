@@ -3,16 +3,17 @@
 #
 # Build pomp outside onnx-mlir and run its correctness tests over a matrix of
 # thread limits, barrier kinds and spin settings, at 1 and at 2 active levels.
-# No timings and no comparison with libomp: see run_z.sh for those.
+# No timings and no comparison with libomp: see run_bench.sh for those.
 #
-# Usage, from the pomp directory:
-#   test/run_sweep.sh [build-dir]       # default build-dir: ./build-sweep
+# Usage, from any directory:
+#   test/pomp/run_sweep.sh [build-dir]  # default build-dir: ./build-sweep
 # Environment:
 #   CC=clang                            # needs -fopenmp and omp.h
 #   CXX=clang++                         # compiles pomp.cpp; by default, the
 #                                       # clang++ next to $CC
 #   OMPFLAGS=-fopenmp                   # compile flags for OpenMP code; the
-#                                       # pomp builds add -Iinclude, pomp's omp.h
+#                                       # pomp builds add pomp's include/omp.h
+#   POMP_DIR=../../src/Runtime/pomp     # pomp's sources, from this directory
 #   LIMITS="1 2 3 4 5 8 16 17 18 32 64" # thread limits
 #   N=10000                             # regions of stress; the other tests
 #                                       # run a fraction of it
@@ -33,6 +34,9 @@
 #                    whose descriptors are allocated while threads run
 
 set -u
+# This directory, and pomp's sources.
+T=$(cd "$(dirname "$0")" && pwd)
+P=${POMP_DIR:-$T/../../src/Runtime/pomp}
 CC=${CC:-clang}
 CXX=${CXX:-$(dirname "$(command -v "$CC")")/$(basename "$CC" | sed 's/clang/clang++/;s/gcc/g++/')}
 OMPFLAGS=${OMPFLAGS:--fopenmp}
@@ -45,20 +49,20 @@ mkdir -p "$B"
 OPT="-O2 -std=gnu11"
 CXXOPT="-O2 -std=c++17 -nostdinc++ -fno-exceptions -fno-rtti -fno-threadsafe-statics
   -funwind-tables -Wall -Wextra"
-$CC $OPT $OMPFLAGS -Iinclude -DPOMP -c test/pomp_test.c -o "$B/pomp_test.o" || exit 1
+$CC $OPT $OMPFLAGS -I"$P/include" -I"$P" -DPOMP -c "$T"/pomp_test.c -o "$B/pomp_test.o" || exit 1
 for v in tls key; do
   D=$([ $v = key ] && echo -DPOMP_USE_PTHREAD_KEY)
   mkdir -p "$B/$v"
-  $CXX $CXXOPT $D -c pomp.cpp -o "$B/$v/pomp.o" &&
+  $CXX $CXXOPT $D -c "$P/pomp.cpp" -o "$B/$v/pomp.o" &&
     $CC "$B/pomp_test.o" "$B/$v/pomp.o" -pthread -o "$B/$v/pomp_test" &&
-    $CC $OPT test/pomp_host_test.c "$B/$v/pomp.o" -pthread \
+    $CC $OPT -I"$P/include" -I"$P" "$T"/pomp_host_test.c "$B/$v/pomp.o" -pthread \
       -o "$B/$v/pomp_host_test" || { echo "build of pomp-$v failed"; exit 1; }
 done
 # pomp that opens its own pool at the first region (POMP_AUTO_OPEN), as
 # onnx-mlir builds it but on z/OS: host scenario `auto` only.
 mkdir -p "$B/auto"
-$CXX $CXXOPT -DPOMP_AUTO_OPEN=1 -c pomp.cpp -o "$B/auto/pomp.o" &&
-  $CC $OPT test/pomp_host_test.c "$B/auto/pomp.o" -pthread \
+$CXX $CXXOPT -DPOMP_AUTO_OPEN=1 -c "$P/pomp.cpp" -o "$B/auto/pomp.o" &&
+  $CC $OPT -I"$P/include" -I"$P" "$T"/pomp_host_test.c "$B/auto/pomp.o" -pthread \
     -o "$B/auto/pomp_host_test" || { echo "build of pomp-auto failed"; exit 1; }
 
 runs=0

@@ -1,12 +1,17 @@
-# Running `pomp_zbench` on Linux on Z
+# Running `pomp_microbench`
+
+`pomp_microbench` runs on any Linux or macOS machine. It was written to choose pomp's design on
+Linux on Z, and the Z-specific parts are small: on s390x it reads the TOD clock, prints `arch:
+s390x`, and should be built with `-march=native`, which gives single-instruction interlocked
+atomics (checked with `objdump` below).
 
 To build pomp itself and time it against libomp on the machine, outside onnx-mlir, use
-`test/run_z.sh` instead. From the pomp directory:
+`test/pomp/run_bench.sh` instead. From the onnx-mlir directory:
 
 ```sh
-test/run_z.sh 2>&1 | tee pomp-test.log
+test/pomp/run_bench.sh 2>&1 | tee pomp-test.log
 # if libomp is not on the linker's path, name it, e.g. onnx-mlir's copy:
-OMPLIBS="$PWD/../../../build/Debug/lib/libompruntime.a -ldl" test/run_z.sh 2>&1 | tee pomp-test.log
+OMPLIBS="$PWD/build/Debug/lib/libompruntime.a -ldl" test/pomp/run_bench.sh 2>&1 | tee pomp-test.log
 ```
 
 It needs a clang with `-fopenmp`, and takes about 20–40 minutes (`QUICK=1` for shorter
@@ -17,19 +22,21 @@ free and pinned the same way (`CPUS`, default those allowed to the process):
 - one level, team sizes `LIMITS` (default 2 4 8 16): empty fork/join, barrier, loop region;
 - nested, shapes `NESTS` (default 4x4 4x8 8x4 8x8): an outer team whose members each fork an
   inner team that runs a loop;
-- `pomp_zbench` sections 1 and 2, then 4 and 6 with an empty body and with `POMP_ZB_WORK=2000`.
+- `pomp_microbench` sections 1 and 2, then 4 and 6 with an empty body and with `POMP_MB_WORK=2000`.
 
 Please send the whole output with `lscpu -e`.
 
-`pomp_zbench.c` is self-contained: C11 and pthreads, with no OpenMP and no other files needed.
+`pomp_microbench.c` is self-contained: C11 and pthreads, with no OpenMP and no other files needed.
+In an onnx-mlir build with pomp, `make bench-pomp-micro` builds it (`-O2`, and `-march=native`
+on s390x) and runs every section, and `make bench-pomp` runs `run_bench.sh`.
 It measures the costs that decide pomp's fork/join design on a given machine.
 
 ## Build
 
 ```sh
-gcc   -O2 -std=gnu11 -march=native -pthread pomp_zbench.c -o pomp_zbench
+gcc   -O2 -std=gnu11 -march=native -pthread pomp_microbench.c -o pomp_microbench
 # or
-clang -O2 -std=gnu11 -march=native -pthread pomp_zbench.c -o pomp_zbench
+clang -O2 -std=gnu11 -march=native -pthread pomp_microbench.c -o pomp_microbench
 ```
 
 If `-march=native` is rejected, use `-march=z16` or `-march=z17`, whichever the compiler
@@ -38,7 +45,7 @@ knows. Any target from z196 on gives single-instruction atomics.
 Check that the atomics compiled to the interlocked-access instructions, not to CS loops:
 
 ```sh
-objdump -d pomp_zbench | grep -c -E '\b(laxg|laog|lang|laag)\b'   # expect > 0
+objdump -d pomp_microbench | grep -c -E '\b(laxg|laog|lang|laag)\b'   # expect > 0
 ```
 
 ## Run
@@ -47,24 +54,24 @@ Please run these four on an otherwise idle LPAR, and send back the whole output 
 
 ```sh
 lscpu; lscpu -e                                   # topology: cores, books, drawers
-./pomp_zbench                                     # all CPUs, T = 2,4,8,16,32,64
-POMP_ZB_ONE_PER_CORE=1 ./pomp_zbench              # one SMT thread per core
-POMP_ZB_WORK=2000 ./pomp_zbench 4,8,16            # regions with a small body
+./pomp_microbench                                     # all CPUs, T = 2,4,8,16,32,64
+POMP_MB_ONE_PER_CORE=1 ./pomp_microbench              # one SMT thread per core
+POMP_MB_WORK=2000 ./pomp_microbench 4,8,16            # regions with a small body
 ```
 
 If the LPAR has more than 64 CPUs, also try a run restricted to one drawer, for example
-`POMP_ZB_CPUS=0-31 ./pomp_zbench`. Choose the range from `lscpu -e`. Each full run takes about
+`POMP_MB_CPUS=0-31 ./pomp_microbench`. Choose the range from `lscpu -e`. Each full run takes about
 1–3 minutes.
 
 ## Environment variables
 
 | Variable | Meaning |
 |---|---|
-| `POMP_ZB_CPUS` | CPUs to use, in order (`0,2,4-11`); thread *t* is pinned to the *t*-th one. Default: all allowed CPUs |
-| `POMP_ZB_ONE_PER_CORE` | `1` keeps only the first SMT thread of each core |
-| `POMP_ZB_ITERS` | Regions and barriers per measurement (default 50000) |
-| `POMP_ZB_WORK` | Dummy loop iterations each thread runs per region (default 0) |
-| `POMP_ZB_SECTIONS` | Sections to run (`4,6`); default 1–6 |
+| `POMP_MB_CPUS` | CPUs to use, in order (`0,2,4-11`); thread *t* is pinned to the *t*-th one. Default: all allowed CPUs |
+| `POMP_MB_ONE_PER_CORE` | `1` keeps only the first SMT thread of each core |
+| `POMP_MB_ITERS` | Regions and barriers per measurement (default 50000) |
+| `POMP_MB_WORK` | Dummy loop iterations each thread runs per region (default 0) |
+| `POMP_MB_SECTIONS` | Sections to run (`4,6`); default 1–6 |
 
 ## What each section tells us
 
@@ -79,7 +86,7 @@ If the LPAR has more than 64 CPUs, also try a run restricted to one drawer, for 
 | 7. SMT interference | How much a waiting thread (asleep, spinning, spinning and yielding, spinning with a backoff) slows a computing one on its SMT sibling, another core of its chip, or another chip |
 
 Fork/join designs in section 4, all with spinning workers and an empty body unless
-`POMP_ZB_WORK` is set:
+`POMP_MB_WORK` is set:
 
 | | Wake-up | Join | Note |
 |---|---|---|---|
@@ -116,12 +123,12 @@ after the leader starts waking:
 
 Section 6 first prints the one-way latency from the leader's CPU to each worker's, which L uses.
 
-Set `POMP_ZB_SECTIONS` (for example `4,6`) to run only some sections.
+Set `POMP_MB_SECTIONS` (for example `4,6`) to run only some sections.
 
 By default, sections 4 and 6 time only E (libomp-like), F (the earlier reference), I (pomp's
 layout) and L (the candidate); the other designs are settled (see `../POMP_Z_Tuning.md`). Build
-with `-DPOMP_ZB_ALL_DESIGNS` to time them all again. `run_z.sh` skips sections 1 and 2 unless
-`ZB_MAP=1`.
+with `-DPOMP_MB_ALL_DESIGNS` to time them all again. `run_bench.sh` skips sections 1 and 2 unless
+`MB_MAP=1`.
 
 ## Reference: macOS, 18-core Apple Silicon (not pinned)
 

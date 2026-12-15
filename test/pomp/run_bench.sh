@@ -2,27 +2,31 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Build pomp outside onnx-mlir, run its correctness tests, and time it against
-# libomp. Written for Linux on Z; works on any Linux or macOS with clang and
-# libomp.
+# libomp. Written for Linux on Z; also runs on other Linux systems and on
+# macOS (Apple clang: OMPFLAGS="-Xclang -fopenmp"). Without libomp, the
+# comparisons with it are skipped. The POMP_SPIN table uses 8 and 16 threads
+# and 4x4 and 8x8 nests whatever LIMITS and NESTS are: on a machine with fewer
+# CPUs, its POMP_SPIN=200000 row is very slow.
 #
-# Usage, from the pomp directory:
-#   test/run_z.sh [build-dir]           # default build-dir: ./build-z
+# Usage, from any directory:
+#   test/pomp/run_bench.sh [build-dir]  # default build-dir: ./build-bench
 # Environment:
 #   CC=clang                            # needs -fopenmp and omp.h
 #   CXX=clang++                         # compiles pomp.cpp; by default, the
 #                                       # clang++ next to $CC
 #   OMPFLAGS=-fopenmp                   # compile flags for OpenMP code; the
-#                                       # pomp builds add -Iinclude, pomp's omp.h
+#                                       # pomp builds add pomp's include/omp.h
+#   POMP_DIR=../../src/Runtime/pomp     # pomp's sources, from this directory
 #   OMPLIBS=                            # link flags for libomp; by default,
 #                                       # found next to $CC, or none. May name
 #                                       # the archive itself, e.g. onnx-mlir's:
-#     OMPLIBS="$PWD/../../../build/Debug/lib/libompruntime.a -ldl"
+#     OMPLIBS="<onnx-mlir build>/Debug/lib/libompruntime.a -ldl"
 #   LIMITS="2 4 8 16"                   # team sizes timed
 #   NESTS="4x4 4x8 8x4 8x8"             # nested team shapes timed
 #   CPUS=                               # CPUs to pin to (default: those this
 #                                       # process may use); see "Placement"
 #   QUICK=1                             # shorter correctness runs
-#   ZB_MAP=1                            # also run pomp_zbench sections 1, 2
+#   MB_MAP=1                            # also run pomp_microbench sections 1, 2
 #   PLACE_TRACE=1                       # also trace where threads run
 #
 # Builds pomp twice (with __thread, and with -DPOMP_USE_PTHREAD_KEY), runs the
@@ -37,11 +41,14 @@
 # Please send back the whole output, with `lscpu -e`.
 
 set -u
+# This directory, and pomp's sources.
+T=$(cd "$(dirname "$0")" && pwd)
+P=${POMP_DIR:-$T/../../src/Runtime/pomp}
 CC=${CC:-clang}
 CXX=${CXX:-$(dirname "$(command -v "$CC")")/$(basename "$CC" | sed 's/clang/clang++/;s/gcc/g++/')}
 OMPFLAGS=${OMPFLAGS:--fopenmp}
 OMPLIBS=${OMPLIBS:-}
-B=${1:-build-z}
+B=${1:-build-bench}
 LIMITS=${LIMITS:-"2 4 8 16"}
 NESTS=${NESTS:-"4x4 4x8 8x4 8x8"}
 N=$([ "${QUICK:-0}" = 1 ] && echo 2000 || echo 20000)
@@ -65,24 +72,24 @@ case $(uname -m) in s390x)
   CXXOPT="$CXXOPT -march=native"
   ;;
 esac
-$CC $OPT $OMPFLAGS -Iinclude -DPOMP -c test/pomp_test.c -o "$B/pomp_test.o" || exit 1
+$CC $OPT $OMPFLAGS -I"$P/include" -I"$P" -DPOMP -c "$T"/pomp_test.c -o "$B/pomp_test.o" || exit 1
 for v in tls key; do
   D=$([ $v = key ] && echo -DPOMP_USE_PTHREAD_KEY)
   mkdir -p "$B/$v"
-  $CXX $CXXOPT $D -Wall -c pomp.cpp -o "$B/$v/pomp.o" &&
+  $CXX $CXXOPT $D -Wall -c "$P/pomp.cpp" -o "$B/$v/pomp.o" &&
     $CC "$B/pomp_test.o" "$B/$v/pomp.o" -pthread -o "$B/$v/pomp_test" &&
-    $CC $OPT test/pomp_host_test.c "$B/$v/pomp.o" -pthread \
+    $CC $OPT -I"$P/include" -I"$P" "$T"/pomp_host_test.c "$B/$v/pomp.o" -pthread \
       -o "$B/$v/pomp_host_test" || { echo "build of pomp-$v failed"; exit 1; }
 done
 # pomp that opens its own pool at the first region (POMP_AUTO_OPEN), as
 # onnx-mlir builds it but on z/OS: host scenario `auto` only.
 mkdir -p "$B/auto"
-$CXX $CXXOPT -DPOMP_AUTO_OPEN=1 -c pomp.cpp -o "$B/auto/pomp.o" &&
-  $CC $OPT test/pomp_host_test.c "$B/auto/pomp.o" -pthread \
+$CXX $CXXOPT -DPOMP_AUTO_OPEN=1 -c "$P/pomp.cpp" -o "$B/auto/pomp.o" &&
+  $CC $OPT -I"$P/include" -I"$P" "$T"/pomp_host_test.c "$B/auto/pomp.o" -pthread \
     -o "$B/auto/pomp_host_test" || { echo "build of pomp-auto failed"; exit 1; }
 # pomp with sleep and wake-up counters, for diagnosis only (not timed).
 mkdir -p "$B/stats"
-$CXX $CXXOPT -DPOMP_STATS -Wall -c pomp.cpp -o "$B/stats/pomp.o" &&
+$CXX $CXXOPT -DPOMP_STATS -Wall -c "$P/pomp.cpp" -o "$B/stats/pomp.o" &&
   $CC "$B/pomp_test.o" "$B/stats/pomp.o" -pthread -o "$B/stats/pomp_test" ||
   { echo "build of pomp-stats failed"; exit 1; }
 
@@ -104,7 +111,7 @@ fi
 # With OMPLIBS, link without -fopenmp, which would add -lomp: OMPLIBS may
 # then name an archive of another name, such as onnx-mlir's libompruntime.a.
 HAVE_LIBOMP=1
-$CC $OPT $OMPFLAGS -c test/pomp_test.c -o "$B/pomp_test_libomp.o" &&
+$CC $OPT $OMPFLAGS -c "$T"/pomp_test.c -o "$B/pomp_test_libomp.o" &&
   if [ -n "$OMPLIBS" ]; then
     $CC "$B/pomp_test_libomp.o" $OMPLIBS -pthread -lm -o "$B/pomp_test_libomp"
   else
@@ -123,11 +130,11 @@ else
   echo "libomp not found (set OMPLIBS=-L<dir>, or to the archive):" \
     "skipping the digests and the libomp timings"
 fi
-$CC $OPT $OMPFLAGS -Iinclude -fopenmp-enable-irbuilder -c test/pomp_irbuilder_test.c \
+$CC $OPT $OMPFLAGS -I"$P/include" -fopenmp-enable-irbuilder -c "$T"/pomp_irbuilder_test.c -I"$P" \
   -o "$B/irb.o" && for v in tls key; do
   $CC "$B/irb.o" "$B/$v/pomp.o" -pthread -o "$B/$v/irb"
 done
-$CC $OPT -pthread test/pomp_zbench.c -o "$B/pomp_zbench" || exit 1
+$CC $OPT -pthread "$T"/pomp_microbench.c -o "$B/pomp_microbench" || exit 1
 if command -v objdump >/dev/null && [ "$(uname -m)" = s390x ]; then
   echo "interlocked atomics in pomp.o: $(objdump -d "$B/tls/pomp.o" |
     grep -c -E '\b(laxg|laog|lang|laag)\b')"
@@ -594,21 +601,21 @@ if [ "${PLACE_TRACE:-0}" = 1 ]; then
   done
 fi
 
-ZB_TS=$(echo $LIMITS | tr ' ' ',')
+MB_TS=$(echo $LIMITS | tr ' ' ',')
 # Sections 1 and 2 (atomics, line transfer by topology) are settled: see
-# POMP_Z_Tuning.md. ZB_MAP=1 runs them again.
-if [ "${ZB_MAP:-0}" = 1 ]; then
-  note "pomp_zbench, sections 1 and 2 (atomics; line transfer by topology)"
-  POMP_ZB_SECTIONS=1,2 "$B/pomp_zbench" $ZB_TS 2>&1 | sed -n '/^1\./,/^done/p' | sed '$d'
+# POMP_Z_Tuning.md. MB_MAP=1 runs them again.
+if [ "${MB_MAP:-0}" = 1 ]; then
+  note "pomp_microbench, sections 1 and 2 (atomics; line transfer by topology)"
+  POMP_MB_SECTIONS=1,2 "$B/pomp_microbench" $MB_TS 2>&1 | sed -n '/^1\./,/^done/p' | sed '$d'
 fi
-note "pomp_zbench, sections 4 and 6 (fork/join designs; F is pomp today)"
-POMP_ZB_SECTIONS=4,6 "$B/pomp_zbench" $ZB_TS 2>&1 | sed -n '/^4\./,/^done/p' | sed '$d'
-note "pomp_zbench, section 8 (waking sleeping workers)"
-POMP_ZB_SECTIONS=8 "$B/pomp_zbench" $ZB_TS 2>&1 | sed -n '/^8\./,/^done/p' | sed '$d'
-note "pomp_zbench, section 7 (a waiting thread next to a computing one)"
-POMP_ZB_SECTIONS=7 "$B/pomp_zbench" 2>&1 | sed -n '/^7\./,/^done/p' | sed '$d'
-note "pomp_zbench, section 4, body = 2000 iterations"
-POMP_ZB_SECTIONS=4 POMP_ZB_WORK=2000 "$B/pomp_zbench" $ZB_TS 2>&1 |
+note "pomp_microbench, sections 4 and 6 (fork/join designs; F is pomp today)"
+POMP_MB_SECTIONS=4,6 "$B/pomp_microbench" $MB_TS 2>&1 | sed -n '/^4\./,/^done/p' | sed '$d'
+note "pomp_microbench, section 8 (waking sleeping workers)"
+POMP_MB_SECTIONS=8 "$B/pomp_microbench" $MB_TS 2>&1 | sed -n '/^8\./,/^done/p' | sed '$d'
+note "pomp_microbench, section 7 (a waiting thread next to a computing one)"
+POMP_MB_SECTIONS=7 "$B/pomp_microbench" 2>&1 | sed -n '/^7\./,/^done/p' | sed '$d'
+note "pomp_microbench, section 4, body = 2000 iterations"
+POMP_MB_SECTIONS=4 POMP_MB_WORK=2000 "$B/pomp_microbench" $MB_TS 2>&1 |
   sed -n '/^4\./,/^done/p' | sed '$d'
 
 note "summary: $fail failures"

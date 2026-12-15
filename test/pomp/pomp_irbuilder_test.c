@@ -10,11 +10,12 @@
 //
 // Checks pomp with code from OpenMPIRBuilder, the code generator MLIR uses for
 // onnx-mlir models, which also calls __kmpc_global_thread_num on the workers.
-// Build with: clang -fopenmp -fopenmp-enable-irbuilder -I.. ... ../pomp.c
+// Build with: clang -fopenmp -fopenmp-enable-irbuilder -I<pomp dir> ... (see
+// CMakeLists.txt)
 //
 //===----------------------------------------------------------------------===//
 
-#include "../pomp.h"
+#include "pomp.h"
 #include <pthread.h>
 #include <sched.h>
 #include <stdint.h>

@@ -52,3 +52,7 @@ add_subdirectory(Runtime)
 add_subdirectory(GemmVersionConv)
 add_subdirectory(SmallFP)
 add_subdirectory(Strides)
+
+# pomp's tests, in test/pomp, are built here so that check-unittest, which
+# runs the tests below this directory, runs the quick ones.
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../pomp ${CMAKE_CURRENT_BINARY_DIR}/pomp)

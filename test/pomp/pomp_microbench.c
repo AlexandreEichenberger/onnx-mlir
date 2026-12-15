@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-//===------------------------- pomp_zbench.c ------------------------------===//
+//===----------------------- pomp_microbench.c ----------------------------===//
 //
 // Copyright 2026 The IBM Research Authors.
 //
@@ -12,20 +12,20 @@
 // particular Linux on Z. Self-contained: C11 and pthreads, no OpenMP needed.
 //
 // Build (gcc or clang):
-//   cc -O2 -std=gnu11 -march=native -pthread pomp_zbench.c -o pomp_zbench
+//   cc -O2 -std=gnu11 -march=native -pthread pomp_microbench.c -o pomp_microbench
 // Check that atomics are single instructions (expect laxg, laog, laag, csg):
-//   objdump -d pomp_zbench | grep -c -E 'laxg|laog|lang|laag'
+//   objdump -d pomp_microbench | grep -c -E 'laxg|laog|lang|laag'
 //
 // Run:
-//   ./pomp_zbench                 # thread counts 2,4,8,16,32,64 (up to #CPUs)
-//   ./pomp_zbench 4,8,16          # chosen thread counts
+//   ./pomp_microbench                 # thread counts 2,4,8,16,32,64 (up to #CPUs)
+//   ./pomp_microbench 4,8,16          # chosen thread counts
 // Environment:
-//   POMP_ZB_CPUS=0,2,4-11         CPUs to use, in order; thread t runs on the
+//   POMP_MB_CPUS=0,2,4-11         CPUs to use, in order; thread t runs on the
 //                                 t-th one. Default: all CPUs allowed.
-//   POMP_ZB_ONE_PER_CORE=1        Use only the first SMT thread of each core.
-//   POMP_ZB_ITERS=50000           Regions (and barriers) per measurement.
-//   POMP_ZB_WORK=0                Dummy loop iterations per thread per region.
-//   POMP_ZB_SECTIONS=1,2,3,4,5,6,7,8  Sections to run.
+//   POMP_MB_ONE_PER_CORE=1        Use only the first SMT thread of each core.
+//   POMP_MB_ITERS=50000           Regions (and barriers) per measurement.
+//   POMP_MB_WORK=0                Dummy loop iterations per thread per region.
+//   POMP_MB_SECTIONS=1,2,3,4,5,6,7,8  Sections to run.
 //
 // Please send back the whole output, plus the output of `lscpu` and
 // `lscpu -e`. Run on an otherwise idle LPAR if possible.
@@ -59,7 +59,7 @@
 //        central  counter + epoch word (pomp today)
 //        tree+bc  4-ary tree gather + broadcast epoch word
 //        tree+tr  4-ary tree gather + 4-ary tree release
-//   By default only E, F, I and L are timed; -DPOMP_ZB_ALL_DESIGNS times all.
+//   By default only E, F, I and L are timed; -DPOMP_MB_ALL_DESIGNS times all.
 //   6. Anatomy of F, F', G', I, J, K, L regions: when the workers see the
 //      wake-up, when the last one is done, and how long the leader's join
 //      takes after that; which worker is last; and the wake loop alone, with
@@ -214,7 +214,7 @@ static void add_cpu(int c) {
 }
 
 static void get_cpus(void) {
-  const char *s = getenv("POMP_ZB_CPUS");
+  const char *s = getenv("POMP_MB_CPUS");
   if (s) {
     while (*s) {
       char *e;
@@ -241,7 +241,7 @@ static void get_cpus(void) {
       add_cpu(c);
 #endif
   }
-  if (getenv("POMP_ZB_ONE_PER_CORE") && atoi(getenv("POMP_ZB_ONE_PER_CORE"))) {
+  if (getenv("POMP_MB_ONE_PER_CORE") && atoi(getenv("POMP_MB_ONE_PER_CORE"))) {
     int n = 0;
     for (int i = 0; i < ncpus; ++i)
       if (first_sibling(cpus[i]) == cpus[i])
@@ -469,8 +469,8 @@ static const char *model_name[NMODELS] = {
 
 // The designs still timed by default: E for libomp's design, F for the earlier
 // runs, I for pomp today, L for the candidate. The others are settled (see
-// POMP_Z_Tuning.md); build with -DPOMP_ZB_ALL_DESIGNS to time them again.
-#ifdef POMP_ZB_ALL_DESIGNS
+// POMP_Z_Tuning.md); build with -DPOMP_MB_ALL_DESIGNS to time them again.
+#ifdef POMP_MB_ALL_DESIGNS
 static int timed(int m) { return m >= 0; }
 #else
 static int timed(int m) {
@@ -1388,15 +1388,15 @@ int main(int argc, char **argv) {
 
   get_cpus();
   calibrate_ticks();
-  if ((s = getenv("POMP_ZB_SECTIONS"))) {
+  if ((s = getenv("POMP_MB_SECTIONS"))) {
     sections = 0;
     for (; *s; ++s)
       if (*s >= '1' && *s <= '8')
         sections |= 1 << (*s - '0');
   }
-  if ((s = getenv("POMP_ZB_ITERS")))
+  if ((s = getenv("POMP_MB_ITERS")))
     iters = atol(s);
-  if ((s = getenv("POMP_ZB_WORK")))
+  if ((s = getenv("POMP_MB_WORK")))
     work_iters = atol(s);
   if (argc > 1) {
     for (char *p = argv[1]; *p && nts < 16;) {
@@ -1416,7 +1416,7 @@ int main(int argc, char **argv) {
   }
   pin(cpus[0]);
 
-  printf("pomp_zbench\n");
+  printf("pomp_microbench\n");
 #if defined(__s390x__)
   printf("  arch: s390x\n");
 #elif defined(__aarch64__)
