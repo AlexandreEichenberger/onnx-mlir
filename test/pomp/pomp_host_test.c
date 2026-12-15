@@ -84,7 +84,8 @@ void __kmpc_serialized_parallel(void *loc, int32_t gtid);
 void __kmpc_end_serialized_parallel(void *loc, int32_t gtid);
 
 static int limit;
-static long errors;
+// Failed checks. Atomic: pool threads and host threads check too, at once.
+static atomic_long errors;
 
 #define CHECK(c)                                                               \
   do {                                                                         \

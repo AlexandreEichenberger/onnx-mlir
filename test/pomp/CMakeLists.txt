@@ -21,6 +21,11 @@
 #                            scenario, at 1 to 17 threads and every barrier and
 #                            spin setting: 2269 tests.
 #
+#   make check-pomp-tsan     Under ThreadSanitizer, about 20 seconds. pomp and
+#                            the tests built with -fsanitize=thread, over a
+#                            smaller matrix: 364 tests. Only where the compiler
+#                            supports TSan.
+#
 #   make check-pomp-sweep    Exhaustive, a long time. Runs run_sweep.sh: the
 #                            same tests at 1 to 64 threads, with more
 #                            iterations.
@@ -69,7 +74,8 @@ set_target_properties(pomp-tests PROPERTIES FOLDER "Tests")
 add_dependencies(unittest pomp-tests)
 
 # ctest -L takes a regular expression: the quick tests have the labels
-# pomp-quick and unittest, the others pomp-all.
+# pomp-quick and unittest, the others pomp-all; the ThreadSanitizer tests have
+# pomp-tsan, and only check-pomp-tsan runs them.
 add_custom_target(check-pomp
   COMMENT "Running the quick pomp tests"
   COMMAND "${CMAKE_CTEST_COMMAND}" -L "^pomp-quick$" --output-on-failure
@@ -80,8 +86,8 @@ add_custom_target(check-pomp
   )
 add_custom_target(check-pomp-all
   COMMENT "Running all the pomp tests"
-  COMMAND "${CMAKE_CTEST_COMMAND}" -L "^pomp-" --output-on-failure
-    -C $<CONFIG> -j ${POMP_TEST_JOBS}
+  COMMAND "${CMAKE_CTEST_COMMAND}" -L "^pomp-" -LE "^pomp-tsan$"
+    --output-on-failure -C $<CONFIG> -j ${POMP_TEST_JOBS}
   VERBATIM
   USES_TERMINAL
   DEPENDS pomp-tests
@@ -107,7 +113,8 @@ set_target_properties(pomp_tls pomp_key pomp_auto pomp_stats PROPERTIES
   EXCLUDE_FROM_ALL TRUE)
 
 # The tests are C programs, linked with the C driver and without any C++
-# library: a C++ runtime symbol that pomp would need is a link error.
+# library: a C++ runtime symbol that pomp would need is a link error. Built by
+# pomp-tests, or by the target given after `lib`.
 function(add_pomp_test_executable name source lib)
   add_executable(${name} ${source})
   target_include_directories(${name} PRIVATE
@@ -118,7 +125,11 @@ function(add_pomp_test_executable name source lib)
     LINKER_LANGUAGE C
     EXCLUDE_FROM_ALL TRUE
     FOLDER "Tests")
-  add_dependencies(pomp-tests ${name})
+  if(ARGC GREATER 3)
+    add_dependencies(${ARGV3} ${name})
+  else()
+    add_dependencies(pomp-tests ${name})
+  endif()
 endfunction()
 
 # Host protocol scenarios (POMP.md): plain C, no OpenMP compiler needed.
@@ -177,9 +188,10 @@ endif()
 # add_pomp_test(name label exe [ENV var=value...] [ARGS args...])
 #   Runs exe args with only the given pomp and OpenMP variables set: those of
 #   the caller's environment are unset. A test fails if it exits nonzero, or
-#   prints a nonzero `bad` or `errors` count, `short teams`, or BAD.
+#   prints a nonzero `bad` or `errors` count, `short teams`, BAD, or a
+#   ThreadSanitizer report.
 set(POMP_ENV_VARS OMP_THREAD_LIMIT OMP_NUM_THREADS OMP_MAX_ACTIVE_LEVELS
-  POMP_SPIN POMP_TREE_BARRIER POMP_TEST_CPUS)
+  POMP_SPIN POMP_TREE_BARRIER POMP_TEST_CPUS TSAN_OPTIONS)
 function(add_pomp_test name label exe)
   cmake_parse_arguments(T "" "" "ENV;ARGS" ${ARGN})
   if(NOT TARGET ${exe})
@@ -191,7 +203,12 @@ function(add_pomp_test name label exe)
   endforeach()
   set(procs 1)
   foreach(e ${T_ENV})
-    string(REPLACE "=" "=set:" e_set "${e}")
+    # Split at the first `=` only: a value may hold more (TSAN_OPTIONS=a=0).
+    string(FIND "${e}" "=" eq)
+    string(SUBSTRING "${e}" 0 ${eq} e_var)
+    math(EXPR eq "${eq} + 1")
+    string(SUBSTRING "${e}" ${eq} -1 e_val)
+    set(e_set "${e_var}=set:${e_val}")
     list(APPEND env "${e_set}")
     if(e MATCHES "^OMP_THREAD_LIMIT=([0-9]+)$")
       set(procs ${CMAKE_MATCH_1})
@@ -208,7 +225,8 @@ function(add_pomp_test name label exe)
     ENVIRONMENT_MODIFICATION "${env}"
     PROCESSORS ${procs}
     TIMEOUT 600
-    FAIL_REGULAR_EXPRESSION "bad [1-9]|errors [1-9]|short teams [1-9]|BAD")
+    FAIL_REGULAR_EXPRESSION
+      "bad [1-9]|errors [1-9]|short teams [1-9]|BAD|WARNING: ThreadSanitizer")
 endfunction()
 
 # The quick tests: a few of each kind, at limit 4 and the default settings,
@@ -362,6 +380,124 @@ foreach(L ${POMP_ALL_LIMITS})
   add_pomp_test(stats.L${L}.s0.host.latepost pomp-all ${h}
     ENV OMP_THREAD_LIMIT=${L} POMP_SPIN=0 ARGS latepost 100)
 endforeach()
+
+# ThreadSanitizer: pomp, and the tests, built with -fsanitize=thread, over a
+# smaller matrix than pomp-all (TSan runs 5 to 15 times slower): both barrier
+# kinds, sleeping and adaptive waits, at 1 and 2 active levels, every host
+# scenario. pomp's atomics are __atomic builtins and its locks pthread's, which
+# TSan understands, so any report is a race. `make check-pomp-tsan`; not part
+# of check-pomp nor check-pomp-all. Needs a compiler and target with TSan
+# (clang on x86_64, aarch64, Apple silicon).
+set(CMAKE_REQUIRED_FLAGS -fsanitize=thread)
+set(CMAKE_REQUIRED_LINK_OPTIONS -fsanitize=thread)
+check_c_source_compiles("int main(void) { return 0; }" POMP_HAVE_TSAN)
+unset(CMAKE_REQUIRED_FLAGS)
+unset(CMAKE_REQUIRED_LINK_OPTIONS)
+if(POMP_HAVE_TSAN)
+  add_custom_target(pomp-tsan-tests)
+  set_target_properties(pomp-tsan-tests PROPERTIES FOLDER "Tests")
+  add_custom_target(check-pomp-tsan
+    COMMENT "Running the pomp tests under ThreadSanitizer"
+    COMMAND "${CMAKE_CTEST_COMMAND}" -L "^pomp-tsan$" --output-on-failure
+      -C $<CONFIG> -j ${POMP_TEST_JOBS}
+    VERBATIM
+    USES_TERMINAL
+    DEPENDS pomp-tsan-tests
+    )
+  set_target_properties(check-pomp-tsan PROPERTIES
+    FOLDER "Tests" EXCLUDE_FROM_DEFAULT_BUILD ON)
+  set(tsan -fsanitize=thread -g)
+  add_pomp_library(pomp_tsan)
+  add_pomp_library(pomp_tsan_auto POMP_AUTO_OPEN=1)
+  foreach(lib pomp_tsan pomp_tsan_auto)
+    target_compile_options(${lib} PRIVATE ${tsan})
+    target_link_options(${lib} PUBLIC -fsanitize=thread)
+    set_target_properties(${lib} PROPERTIES EXCLUDE_FROM_ALL TRUE)
+  endforeach()
+  add_pomp_test_executable(pomp_host_test_tsan pomp_host_test.c pomp_tsan
+    pomp-tsan-tests)
+  add_pomp_test_executable(pomp_host_test_tsan_auto pomp_host_test.c
+    pomp_tsan_auto pomp-tsan-tests)
+  set(tsan_exes pomp_host_test_tsan pomp_host_test_tsan_auto)
+  if(POMP_TEST_OPENMP)
+    add_pomp_test_executable(pomp_test_tsan pomp_test.c pomp_tsan
+      pomp-tsan-tests)
+    target_compile_options(pomp_test_tsan PRIVATE
+      "SHELL:${POMP_OPENMP_FLAGS_STRING}")
+    target_compile_definitions(pomp_test_tsan PRIVATE POMP)
+    list(APPEND tsan_exes pomp_test_tsan)
+    if(POMP_HAVE_IRBUILDER_FLAGS)
+      add_pomp_test_executable(pomp_irbuilder_test_tsan pomp_irbuilder_test.c
+        pomp_tsan pomp-tsan-tests)
+      target_compile_options(pomp_irbuilder_test_tsan PRIVATE
+        "SHELL:${POMP_OPENMP_FLAGS_STRING} ${POMP_IRBUILDER_FLAGS_STRING}")
+      list(APPEND tsan_exes pomp_irbuilder_test_tsan)
+    endif()
+  endif()
+  foreach(exe ${tsan_exes})
+    target_compile_options(${exe} PRIVATE ${tsan})
+  endforeach()
+
+  set(z pomp-tsan)
+  set(t pomp_test_tsan)
+  set(h pomp_host_test_tsan)
+  set(n 400)
+  foreach(L 2 4 8)
+    foreach(tb 2 65)
+      foreach(s 0 auto)
+        set(c tsan.L${L}.tb${tb}.s${s})
+        set(E OMP_THREAD_LIMIT=${L} POMP_SPIN=${s} POMP_TREE_BARRIER=${tb})
+        set(A2 ${E} OMP_MAX_ACTIVE_LEVELS=2)
+        foreach(sc static kmpcloop nested)
+          add_pomp_test(${c}.${sc} ${z} ${t} ENV ${E} ARGS ${sc})
+        endforeach()
+        foreach(sc stress barriers critical)
+          add_pomp_test(${c}.${sc} ${z} ${t} ENV ${E} ARGS ${sc} ${n})
+        endforeach()
+        add_pomp_test(${c}.cycles ${z} ${t} ENV ${E} ARGS cycles 20)
+        add_pomp_test(${c}.irbuilder ${z} pomp_irbuilder_test_tsan ENV ${E})
+        add_pomp_test(${c}.a2.nested ${z} ${t} ENV ${A2} ARGS nested)
+        add_pomp_test(${c}.a2.stress ${z} ${t} ENV ${A2} ARGS stress ${n})
+        add_pomp_test(${c}.a2.barriers2 ${z} ${t} ENV ${A2} ARGS barriers2 100)
+        if(L GREATER_EQUAL 3)
+          add_pomp_test(${c}.a2.lockstep ${z} ${t} ENV ${A2} ARGS lockstep 100)
+        endif()
+        add_pomp_test(${c}.a2.host.nest ${z} ${h} ENV ${A2} ARGS nest 20)
+        add_pomp_test(${c}.a2.host.steal ${z} ${h} ENV ${A2} ARGS steal 50)
+        foreach(sc fresh reuse server late overlap errors tworoots rootchurn
+            pushfirst openrace)
+          add_pomp_test(${c}.host.${sc} ${z} ${h} ENV ${E} ARGS ${sc} 20)
+        endforeach()
+        add_pomp_test(${c}.host.adopt ${z} ${h} ENV ${E} ARGS adopt 10)
+        add_pomp_test(${c}.host.fork ${z} ${h} ENV ${E} ARGS fork 3)
+        if(L GREATER_EQUAL 3)
+          add_pomp_test(${c}.host.swap ${z} ${h} ENV ${E} ARGS swap 20)
+        endif()
+        if(s STREQUAL "0")
+          foreach(sc sleepers sleepjoin rejoin latepost)
+            add_pomp_test(${c}.host.${sc} ${z} ${h} ENV ${E} ARGS ${sc} 20)
+          endforeach()
+        endif()
+      endforeach()
+    endforeach()
+    # No OMP_THREAD_LIMIT: the limit, and the descriptors, come from a call.
+    set(c tsan.L${L})
+    foreach(sc nolimit pthreads fewer freeze)
+      add_pomp_test(${c}.host.${sc} ${z} ${h}
+        ENV POMP_SPIN=0 ARGS ${sc} 20 ${L})
+    endforeach()
+    foreach(sc lateopen options)
+      add_pomp_test(${c}.host.${sc} ${z} ${h} ENV POMP_SPIN=0 ARGS ${sc} ${L})
+    endforeach()
+    # Auto-open. `exit` leaves its root thread running by design: no leak
+    # report for it.
+    set(ha pomp_host_test_tsan_auto)
+    add_pomp_test(${c}.host.auto ${z} ${ha} ENV OMP_THREAD_LIMIT=${L} ARGS auto)
+    add_pomp_test(${c}.host.auto.exit ${z} ${ha}
+      ENV OMP_THREAD_LIMIT=${L} POMP_SPIN=0 TSAN_OPTIONS=report_thread_leaks=0
+      ARGS auto exit)
+  endforeach()
+endif()
 
 # run_sweep.sh, with this build's C compiler (which compiles pomp.cpp as C++,
 # as CMake does) and OpenMP flags.
