@@ -21,9 +21,9 @@
 #                            scenario, at 1 to 17 threads and every barrier and
 #                            spin setting: 2269 tests.
 #
-#   make check-pomp-tsan     Under ThreadSanitizer, about 20 seconds. pomp and
+#   make check-pomp-tsan     Under ThreadSanitizer, about 30 seconds. pomp and
 #                            the tests built with -fsanitize=thread, over a
-#                            smaller matrix: 364 tests. Only where the compiler
+#                            smaller matrix: 434 tests. Only where the compiler
 #                            supports TSan.
 #
 #   make check-pomp-sweep    Exhaustive, a long time. Runs run_sweep.sh: the
@@ -383,8 +383,11 @@ endforeach()
 
 # ThreadSanitizer: pomp, and the tests, built with -fsanitize=thread, over a
 # smaller matrix than pomp-all (TSan runs 5 to 15 times slower): both barrier
-# kinds, sleeping and adaptive waits, at 1 and 2 active levels, every host
-# scenario. pomp's atomics are __atomic builtins and its locks pthread's, which
+# kinds, sleeping, adaptive and spinning waits, at 1 and 2 active levels, every
+# host scenario. Spinning matters: a wait that sleeps synchronizes through the
+# post's mutex and the sleeper bits, which hides a missing release or acquire
+# (POMP_SPIN=200000 spins in every wait, whatever TSan's slowdown does to the
+# adaptive spin; pragma tests only, as long spins make host scenarios slow). pomp's atomics are __atomic builtins and its locks pthread's, which
 # TSan understands, so any report is a race. `make check-pomp-tsan`; not part
 # of check-pomp nor check-pomp-all. Needs a compiler and target with TSan
 # (clang on x86_64, aarch64, Apple silicon).
@@ -444,7 +447,7 @@ if(POMP_HAVE_TSAN)
   set(n 400)
   foreach(L 2 4 8)
     foreach(tb 2 65)
-      foreach(s 0 auto)
+      foreach(s 0 auto 200000)
         set(c tsan.L${L}.tb${tb}.s${s})
         set(E OMP_THREAD_LIMIT=${L} POMP_SPIN=${s} POMP_TREE_BARRIER=${tb})
         set(A2 ${E} OMP_MAX_ACTIVE_LEVELS=2)
@@ -461,6 +464,9 @@ if(POMP_HAVE_TSAN)
         add_pomp_test(${c}.a2.barriers2 ${z} ${t} ENV ${A2} ARGS barriers2 100)
         if(L GREATER_EQUAL 3)
           add_pomp_test(${c}.a2.lockstep ${z} ${t} ENV ${A2} ARGS lockstep 100)
+        endif()
+        if(s STREQUAL "200000")
+          continue()
         endif()
         add_pomp_test(${c}.a2.host.nest ${z} ${h} ENV ${A2} ARGS nest 20)
         add_pomp_test(${c}.a2.host.steal ${z} ${h} ENV ${A2} ARGS steal 50)

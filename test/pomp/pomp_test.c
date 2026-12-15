@@ -743,7 +743,10 @@ static void test_stress(long iters) {
 // -----------------------------------------------------------------------------
 
 static void test_barriers(long iters) {
-  static long cell[64];
+  // Plain (volatile) cells, not atomics: a barrier that fails to order them
+  // is then a data race that ThreadSanitizer reports, as well as a `bad`
+  // value. Volatile: reloaded after each barrier.
+  static volatile long cell[64];
   long it, bad = 0;
   for (it = 0; it < iters; ++it) {
     int nth = 1 + (int)(it % num_threads), nbar = 1 + (int)(it % 5);
@@ -753,10 +756,10 @@ static void test_barriers(long iters) {
       if (t == 0)
         expect_team(n, nth);
       for (int b = 0; b < nbar; ++b) {
-        __atomic_store_n(&cell[t], it * 8 + b, __ATOMIC_RELAXED);
+        cell[t] = it * 8 + b;
 #pragma omp barrier
         for (int i = 0; i < n; ++i)
-          if (__atomic_load_n(&cell[i], __ATOMIC_RELAXED) != it * 8 + b)
+          if (cell[i] != it * 8 + b)
             __atomic_fetch_add(&bad, 1, __ATOMIC_RELAXED);
 #pragma omp barrier
       }
@@ -775,7 +778,8 @@ static void test_barriers(long iters) {
 // -----------------------------------------------------------------------------
 
 static void test_barriers2(long iters) {
-  static long cell1[64], cell2[64][64];
+  // Plain (volatile) cells: see test_barriers.
+  static volatile long cell1[64], cell2[64][64];
   long it, bad = 0, inactive = 0;
   for (it = 0; it < iters; ++it) {
     int n1 = 1 + (int)(it % (num_threads < 4 ? num_threads : 4));
@@ -803,19 +807,19 @@ static void test_barriers2(long iters) {
             if (t2 == (int)((it + b2) % m2) && (it % 16) == 0)
               for (volatile int d = 0; d < 2000; ++d)
                 ;
-            __atomic_store_n(&cell2[t1][t2], base + b2, __ATOMIC_RELAXED);
+            cell2[t1][t2] = base + b2;
 #pragma omp barrier
             for (int i = 0; i < m2; ++i)
-              if (__atomic_load_n(&cell2[t1][i], __ATOMIC_RELAXED) != base + b2)
+              if (cell2[t1][i] != base + b2)
                 __atomic_fetch_add(&bad, 1, __ATOMIC_RELAXED);
 #pragma omp barrier
           }
         }
         // Level 1, after the inner join: every member's inner team is done.
-        __atomic_store_n(&cell1[t1], it * 4 + b1, __ATOMIC_RELAXED);
+        cell1[t1] = it * 4 + b1;
 #pragma omp barrier
         for (int i = 0; i < m1; ++i)
-          if (__atomic_load_n(&cell1[i], __ATOMIC_RELAXED) != it * 4 + b1)
+          if (cell1[i] != it * 4 + b1)
             __atomic_fetch_add(&bad, 1, __ATOMIC_RELAXED);
 #pragma omp barrier
       }
@@ -837,7 +841,8 @@ static void test_barriers2(long iters) {
 // -----------------------------------------------------------------------------
 
 static void test_lockstep(long iters) {
-  static long cell[64], fin[64];
+  // Plain (volatile) cells: see test_barriers; fin[] also checks the join.
+  static volatile long cell[64], fin[64];
   long bad = 0, inactive = 0;
   int n2 = num_threads - 1;
   if (n2 < 2) {
@@ -861,21 +866,21 @@ static void test_lockstep(long iters) {
               if (t2 != 0)
                 for (volatile int d = 0; d < 3000; ++d)
                   ;
-              __atomic_store_n(&cell[t2], base + b, __ATOMIC_RELAXED);
+              cell[t2] = base + b;
 #pragma omp barrier
               for (int i = 0; i < m2; ++i)
-                if (__atomic_load_n(&cell[i], __ATOMIC_RELAXED) != base + b)
+                if (cell[i] != base + b)
                   __atomic_fetch_add(&bad, 1, __ATOMIC_RELAXED);
 #pragma omp barrier
             }
             if (t2 != 0)
               for (volatile int d = 0; d < 3000; ++d)
                 ;
-            __atomic_store_n(&fin[t2], base, __ATOMIC_RELAXED);
+            fin[t2] = base;
           }
           // After the join, every member must be done.
           for (int i = 0; i < n2; ++i)
-            if (__atomic_load_n(&fin[i], __ATOMIC_RELAXED) != base)
+            if (fin[i] != base)
               __atomic_fetch_add(&bad, 1, __ATOMIC_RELAXED);
         }
 #pragma omp barrier
