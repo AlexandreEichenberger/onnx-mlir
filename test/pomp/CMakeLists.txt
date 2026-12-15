@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Tests and benchmarks of pomp (src/Runtime/pomp), the OpenMP runtime that
-# onnx-mlir builds as libompruntime.a when ONNX_MLIR_USE_POMP is ON. When it
-# is OFF, none of the targets below exist.
+# onnx-mlir builds as libompruntime.a when ONNX_MLIR_USE_POMP is ON.
+#
+# They exist when ONNX_MLIR_BUILD_POMP is ON, which ONNX_MLIR_USE_POMP turns
+# on. With ONNX_MLIR_BUILD_POMP alone, pomp is built and tested but models
+# still get LLVM's libomp as libompruntime.a. With both OFF, none of the
+# targets below exist.
 #
 # Make targets
 # ------------
@@ -26,7 +30,9 @@
 #   make bench-pomp          20 to 40 minutes. Runs run_bench.sh: a short test
 #                            pass, then pomp's timings (fork/join, barriers,
 #                            loops, nested teams), side by side with libomp's
-#                            when libomp is found, then pomp_microbench.
+#                            when libomp is found, then pomp_microbench. When
+#                            libompruntime.a is libomp (ONNX_MLIR_BUILD_POMP
+#                            without ONNX_MLIR_USE_POMP), it is the libomp.
 #
 #   make bench-pomp-micro    Runs pomp_microbench: the cost of atomics, cache
 #                            line transfers and candidate fork/join designs on
@@ -48,7 +54,7 @@
 # The tests link pomp libraries built for them with this build's flags. The
 # scripts and pomp_microbench are built with -O2 whatever the build type.
 
-if(NOT (ONNX_MLIR_USE_POMP AND TARGET ompruntime))
+if(NOT (ONNX_MLIR_BUILD_POMP AND COMMAND add_pomp_library))
   return()
 endif()
 
@@ -354,16 +360,33 @@ endif()
 
 # The benchmarks.
 if(POMP_TEST_OPENMP)
+  # When libompruntime.a is LLVM's libomp, compare pomp with it.
+  set(bench_env)
+  set(bench_deps)
+  if(NOT ONNX_MLIR_USE_POMP AND TARGET ompruntime)
+    set(omplibs ${ONNX_MLIR_LIBRARY_PATH}/libompruntime.a)
+    foreach(lib ${CMAKE_DL_LIBS})
+      string(APPEND omplibs " -l${lib}")
+    endforeach()
+    set(bench_env "OMPLIBS=${omplibs}")
+    if(LIBOMP_INCLUDE_DIR)
+      list(APPEND bench_env "LIBOMP_CFLAGS=-I${LIBOMP_INCLUDE_DIR}")
+    endif()
+    set(bench_deps ompruntime)
+  endif()
   add_custom_target(bench-pomp
     COMMENT "Running test/pomp/run_bench.sh"
     COMMAND ${CMAKE_COMMAND} -E env
       CC=${CMAKE_C_COMPILER} CXX=${CMAKE_C_COMPILER}
-      "OMPFLAGS=${POMP_OPENMP_FLAGS_STRING}"
+      "OMPFLAGS=${POMP_OPENMP_FLAGS_STRING}" ${bench_env}
       ${CMAKE_CURRENT_SOURCE_DIR}/run_bench.sh
       ${CMAKE_CURRENT_BINARY_DIR}/build-bench
     VERBATIM
     USES_TERMINAL
     )
+  if(bench_deps)
+    add_dependencies(bench-pomp ${bench_deps})
+  endif()
   set_target_properties(bench-pomp PROPERTIES
     FOLDER "Tests" EXCLUDE_FROM_DEFAULT_BUILD ON)
 endif()

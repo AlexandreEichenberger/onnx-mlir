@@ -78,6 +78,8 @@ jobs:
 
     - name: build and run unit tests
       run: |
+        # Also pomp's tests (test/pomp); libompruntime.a stays libomp.
+        cmake -DONNX_MLIR_BUILD_POMP=ON ~/work/onnx-mlir/onnx-mlir/build
         cd ~/work/onnx-mlir
         sh ~/work/onnx-mlir/onnx-mlir/utils/check-unittest.sh
 

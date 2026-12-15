@@ -1094,7 +1094,8 @@ Tests are in `test/pomp/` of onnx-mlir (paths below are from the onnx-mlir root)
 program builds against both pomp (`-DPOMP`, with threads entering the pool standing in for the
 host) and libomp, so their outputs can be compared.
 
-In an onnx-mlir build with `ONNX_MLIR_USE_POMP=ON` (and tests), they are ctest tests, run
+In an onnx-mlir build with `ONNX_MLIR_USE_POMP=ON`, or with `ONNX_MLIR_BUILD_POMP=ON` alone (pomp is
+built and tested, but `libompruntime.a` stays LLVM's libomp), and with tests, they are ctest tests, run
 against pomp libraries built for the tests (`__thread` and pthread-key slots, without
 auto-open; and with auto-open for `auto`), whatever `ONNX_MLIR_POMP_AUTO_OPEN` is:
 
@@ -1107,7 +1108,7 @@ auto-open; and with auto-open for `auto`), whatever `ONNX_MLIR_POMP_AUTO_OPEN` i
 - `make bench-pomp`: `test/pomp/run_bench.sh` (timings against libomp, and `pomp_microbench`);
   `make bench-pomp-micro`: `pomp_microbench` alone. These print timings and do not fail.
 
-Without pomp there are no pomp tests. The `pomp_test` and `pomp_irbuilder_test` programs need
+With both options OFF there are no pomp tests. The `pomp_test` and `pomp_irbuilder_test` programs need
 clang (or Apple clang).
 
 | Test | Checks | Result (macOS arm64, 18 cores) |

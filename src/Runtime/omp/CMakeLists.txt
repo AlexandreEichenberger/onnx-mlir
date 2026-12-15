@@ -39,6 +39,9 @@ elseif(OMP_SUPPORTED)
   )
 
   install(FILES ${ONNX_MLIR_LIBRARY_PATH}/libompruntime.a DESTINATION lib)
+  # libomp's omp.h alone, for test/pomp's comparisons with libomp.
+  set(LIBOMP_INCLUDE_DIR ${OMP_TOPDIR}/openmp-build/openmp/runtime/src
+    CACHE INTERNAL "")
 
   message(STATUS "OpenMP support           : ON")
 else()

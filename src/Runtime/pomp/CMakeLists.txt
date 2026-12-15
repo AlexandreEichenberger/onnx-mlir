@@ -2,8 +2,11 @@
 
 # pomp: a minimal pool-based OpenMP runtime, built as libompruntime.a in place
 # of LLVM's libomp when ONNX_MLIR_USE_POMP is ON. See POMP.md.
+#
+# With ONNX_MLIR_BUILD_POMP alone, only add_pomp_library is defined, for the
+# tests in test/pomp: libompruntime.a stays LLVM's libomp.
 
-if(NOT (OMP_SUPPORTED AND ONNX_MLIR_USE_POMP))
+if(NOT ONNX_MLIR_BUILD_POMP)
   return()
 endif()
 
@@ -32,6 +35,11 @@ function(add_pomp_library name)
   find_package(Threads REQUIRED)
   target_link_libraries(${name} PUBLIC Threads::Threads)
 endfunction()
+
+# pomp as libompruntime.a.
+if(NOT (OMP_SUPPORTED AND ONNX_MLIR_USE_POMP))
+  return()
+endif()
 
 add_pomp_library(ompruntime)
 set_target_properties(ompruntime PROPERTIES

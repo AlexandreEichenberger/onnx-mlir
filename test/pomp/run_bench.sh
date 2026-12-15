@@ -21,6 +21,8 @@
 #                                       # found next to $CC, or none. May name
 #                                       # the archive itself, e.g. onnx-mlir's:
 #     OMPLIBS="<onnx-mlir build>/Debug/lib/libompruntime.a -ldl"
+#   LIBOMP_CFLAGS=                      # compile flags for the libomp build only,
+#                                       # e.g. -I<dir of libomp's omp.h>
 #   LIMITS="2 4 8 16"                   # team sizes timed
 #   NESTS="4x4 4x8 8x4 8x8"             # nested team shapes timed
 #   CPUS=                               # CPUs to pin to (default: those this
@@ -48,6 +50,7 @@ CC=${CC:-clang}
 CXX=${CXX:-$(dirname "$(command -v "$CC")")/$(basename "$CC" | sed 's/clang/clang++/;s/gcc/g++/')}
 OMPFLAGS=${OMPFLAGS:--fopenmp}
 OMPLIBS=${OMPLIBS:-}
+LIBOMP_CFLAGS=${LIBOMP_CFLAGS:-}
 B=${1:-build-bench}
 LIMITS=${LIMITS:-"2 4 8 16"}
 NESTS=${NESTS:-"4x4 4x8 8x4 8x8"}
@@ -111,7 +114,7 @@ fi
 # With OMPLIBS, link without -fopenmp, which would add -lomp: OMPLIBS may
 # then name an archive of another name, such as onnx-mlir's libompruntime.a.
 HAVE_LIBOMP=1
-$CC $OPT $OMPFLAGS -c "$T"/pomp_test.c -o "$B/pomp_test_libomp.o" &&
+$CC $OPT $OMPFLAGS $LIBOMP_CFLAGS -c "$T"/pomp_test.c -o "$B/pomp_test_libomp.o" &&
   if [ -n "$OMPLIBS" ]; then
     $CC "$B/pomp_test_libomp.o" $OMPLIBS -pthread -lm -o "$B/pomp_test_libomp"
   else
