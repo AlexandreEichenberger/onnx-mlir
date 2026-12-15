@@ -178,7 +178,8 @@ runs=0
 run() {
   runs=$((runs + 1))
   out=$("$@" 2>&1) || { bad "$*"; echo "$out" | tail -5; return; }
-  echo "$out" | grep -qE 'bad [1-9]|errors [1-9]' && { bad "$*"; echo "$out"; }
+  echo "$out" | grep -qE 'bad [1-9]|errors [1-9]|short teams [1-9]' &&
+    { bad "$*"; echo "$out"; }
 }
 T="$B/tls"
 for L in 2 3 4 8 16 17; do

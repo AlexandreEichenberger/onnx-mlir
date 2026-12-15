@@ -14,7 +14,10 @@
 //
 // Usage: pomp_test <test> [args]
 //   static     : static loop partitioning, many bounds/steps/types/teams
-//   nested     : team sizes of the zDNNx 3-level matmul nest and collapse
+//   kmpcloop   : __kmpc_for_static_init_* called directly: increments other
+//                than 1, negative ones, and loops at the ends of the IV type
+//   nested     : team sizes and sums of the zDNNx 3-level matmul nest, and
+//                collapse
 //   stress     : many regions with sleep/wake races (POMP_SPIN=0 helps)
 //   barriers2  : barriers in level-1 and level-2 teams at once, of sizes that
 //                change every region (needs OMP_MAX_ACTIVE_LEVELS=2)
@@ -200,21 +203,64 @@ static double now(void) {
 }
 
 // -----------------------------------------------------------------------------
-// static: record which thread runs each iteration, print a digest
+// Team sizes. start() waits until every pool thread has entered, and each
+// region of one root joins before the next, so a region whose size does not
+// depend on other teams must get exactly the threads it asks for: a runtime
+// that quietly ran regions on fewer threads would otherwise pass every test
+// that reads its size back with omp_get_num_threads(). main() prints the count
+// of wrong sizes as "short teams N", which fails the test.
+// -----------------------------------------------------------------------------
+
+static long team_checks, short_teams;
+
+// A region of the calling thread got `got` threads and must have `want`.
+static void expect_team(int got, int want) {
+  __atomic_fetch_add(&team_checks, 1, __ATOMIC_RELAXED);
+  if (got != want) {
+    if (__atomic_fetch_add(&short_teams, 1, __ATOMIC_RELAXED) < 5)
+      fprintf(stderr, "team of %d threads, %d expected\n", got, want);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// static: record which thread runs each iteration, print a digest. Checks that
+// each iteration runs once, on the thread the schedule gives it, and that
+// lastprivate gets the value of the last iteration (the runtime's plast).
+//
+// Clang normalizes the loop before it calls the runtime (lower 0, upper
+// trip - 1, increment 1), whatever the types and steps written here; the
+// kmpcloop test calls the runtime with other bounds and increments.
 // -----------------------------------------------------------------------------
 
 #define MAXIT 1000
 static int owner[MAXIT];
 static int count[MAXIT];
+static int last_bad; // lastprivate values that were wrong.
+
+// The thread that runs iteration k of n on nth threads: for schedule(static),
+// balanced blocks in tid order, the first n % nth one larger (libomp's
+// kmp_sch_static as used); for schedule(static, chunk), chunks in turn
+// (OpenMP's definition).
+static int expected_owner(long k, long n, int nth, long chunk) {
+  if (chunk > 0)
+    return (int)((k / chunk) % nth);
+  long small = n / nth, extras = n % nth;
+  long big = (small + 1) * extras; // Iterations of the larger blocks.
+  return k < big ? (int)(k / (small + 1)) : (int)(extras + (k - big) / small);
+}
 
 static void check_loop(
-    const char *what, long n, int nth, unsigned *digest, int *bad) {
+    const char *what, long n, int nth, long chunk, unsigned *digest, int *bad) {
   long i;
   for (i = 0; i < n; ++i) {
     if (count[i] != 1)
       ++*bad;
+    else if (owner[i] != expected_owner(i, n, nth, chunk))
+      ++*bad;
     *digest = *digest * 31u + (unsigned)owner[i] + 1u;
   }
+  *bad += last_bad;
+  last_bad = 0;
   if (getenv("POMP_TEST_VERBOSE")) {
     printf("%s n=%ld nth=%d:", what, n, nth);
     for (i = 0; i < n && i < 40; ++i)
@@ -223,16 +269,26 @@ static void check_loop(
   }
 }
 
+// SCHED is the whole worksharing pragma, and must have lastprivate(lastv).
 #define RUN_LOOP(T, LB, UB, ST, CMP, SCHED)                                    \
   do {                                                                         \
+    const T unset = (T)0x5a5a5a5a;                                             \
+    T lastv = unset;                                                           \
     memset(count, 0, sizeof(count));                                           \
     _Pragma("omp parallel num_threads(nth)") {                                 \
+      if (omp_get_thread_num() == 0)                                           \
+        expect_team(omp_get_num_threads(), nth);                               \
       _Pragma(SCHED) for (T i = (LB); i CMP(UB); i += (ST)) {                  \
         long k = (long)((i - (T)(LB)) / (T)(ST));                              \
         owner[k] = omp_get_thread_num();                                       \
         __atomic_fetch_add(&count[k], 1, __ATOMIC_RELAXED);                    \
+        lastv = i;                                                             \
       }                                                                        \
     }                                                                          \
+    /* No iteration: lastprivate leaves the variable as it was. */             \
+    T lastWant = n ? (T)((T)(LB) + (T)(n - 1) * (T)(ST)) : unset;              \
+    if (lastv != lastWant)                                                     \
+      ++last_bad;                                                              \
   } while (0)
 
 static void test_static(void) {
@@ -246,25 +302,305 @@ static void test_static(void) {
         long n = trips[t];
         int st = steps[s];
         // Signed 32, up.
-        RUN_LOOP(int32_t, 5, 5 + n * st, st, <, "omp for schedule(static)");
-        check_loop("i32", n, nth, &digest, &bad);
+        RUN_LOOP(int32_t, 5, 5 + n * st, st, <,
+            "omp for schedule(static) lastprivate(lastv)");
+        check_loop("i32", n, nth, 0, &digest, &bad);
         // Unsigned 32, up.
         RUN_LOOP(uint32_t, 3u, 3u + (uint32_t)(n * st), (uint32_t)st, <,
-            "omp for schedule(static)");
-        check_loop("u32", n, nth, &digest, &bad);
+            "omp for schedule(static) lastprivate(lastv)");
+        check_loop("u32", n, nth, 0, &digest, &bad);
         // Signed 64, down.
-        RUN_LOOP(
-            int64_t, (int64_t)n * st, 0, -st, >, "omp for schedule(static)");
-        check_loop("i64d", n, nth, &digest, &bad);
+        RUN_LOOP(int64_t, (int64_t)n * st, 0, -st, >,
+            "omp for schedule(static) lastprivate(lastv)");
+        check_loop("i64d", n, nth, 0, &digest, &bad);
         // Unsigned 64, up.
         RUN_LOOP(uint64_t, 7u, 7u + (uint64_t)(n * st), (uint64_t)st, <,
-            "omp for schedule(static)");
-        check_loop("u64", n, nth, &digest, &bad);
+            "omp for schedule(static) lastprivate(lastv)");
+        check_loop("u64", n, nth, 0, &digest, &bad);
         // Chunked.
-        RUN_LOOP(int64_t, 0, n * st, st, <, "omp for schedule(static, 3)");
-        check_loop("i64c", n, nth, &digest, &bad);
+        RUN_LOOP(int64_t, 0, n * st, st, <,
+            "omp for schedule(static, 3) lastprivate(lastv)");
+        check_loop("i64c", n, nth, 3, &digest, &bad);
       }
   printf("static: digest %08x bad %d\n", digest, bad);
+}
+
+// -----------------------------------------------------------------------------
+// kmpcloop: __kmpc_for_static_init_{4,4u,8,8u} called directly, with the
+// bounds, increments and chunks that compiled code may pass, which clang's
+// normalized loops never do: increments other than 1, negative ones, and
+// loops that end at the ends of the IV type. Each member simulates the loop
+// as compiled code runs its share (for a chunked schedule: from lower to
+// upper, then both advanced by stride, while lower has not passed the loop's
+// last value), in 128-bit arithmetic. Then every iteration must have run
+// once, on the thread the schedule gives it, and exactly the member that ran
+// the last iteration must get plast. Chunked cases stay away from the ends of
+// the type, where compiled code's own advance by stride would wrap.
+// -----------------------------------------------------------------------------
+
+typedef __int128 i128;
+
+// libomp's ident_t: some of its builds read it; pomp ignores it.
+typedef struct {
+  int32_t reserved_1, flags, reserved_2, reserved_3;
+  const char *psource;
+} kmp_ident;
+static kmp_ident loop_loc = {0, 2, 0, 0, ";pomp_test;kmpcloop;0;0;;"};
+
+int32_t __kmpc_global_thread_num(void *loc);
+void __kmpc_for_static_init_4(void *loc, int32_t gtid, int32_t sched,
+    int32_t *plast, int32_t *plower, int32_t *pupper, int32_t *pstride,
+    int32_t incr, int32_t chunk);
+void __kmpc_for_static_init_4u(void *loc, int32_t gtid, int32_t sched,
+    int32_t *plast, uint32_t *plower, uint32_t *pupper, int32_t *pstride,
+    int32_t incr, int32_t chunk);
+void __kmpc_for_static_init_8(void *loc, int32_t gtid, int32_t sched,
+    int32_t *plast, int64_t *plower, int64_t *pupper, int64_t *pstride,
+    int64_t incr, int64_t chunk);
+void __kmpc_for_static_init_8u(void *loc, int32_t gtid, int32_t sched,
+    int32_t *plast, uint64_t *plower, uint64_t *pupper, int64_t *pstride,
+    int64_t incr, int64_t chunk);
+void __kmpc_for_static_fini(void *loc, int32_t gtid);
+
+enum { kSchStaticChunked = 33, kSchStatic = 34, kSchMonotonic = 1 << 29 };
+enum { kI32, kU32, kI64, kU64 };
+static const char *const kind_name[] = {"i32", "u32", "i64", "u64"};
+
+typedef struct {
+  int kind;
+  int32_t sched;
+  i128 lb, ub;
+  int64_t incr, chunk;
+  long trip;
+} loop_case;
+
+#define KL_MAXTRIP 100
+#define KL_MAXCASES 4096
+static loop_case kl_cases[KL_MAXCASES];
+static int kl_ncases;
+static int kl_cov[KL_MAXTRIP], kl_own[KL_MAXTRIP];
+static int kl_plast_count, kl_plast_tid, kl_last_runner, kl_range_bad;
+
+static i128 kind_min(int k) {
+  return k == kI32 ? INT32_MIN : k == kI64 ? (i128)INT64_MIN : 0;
+}
+static i128 kind_max(int k) {
+  return k == kI32   ? INT32_MAX
+         : k == kU32 ? UINT32_MAX
+         : k == kI64 ? (i128)INT64_MAX
+                     : (i128)UINT64_MAX;
+}
+
+// A value of the IV type, as the runtime returned it.
+static i128 as_kind(int k, uint64_t bits) {
+  switch (k) {
+  case kI32:
+    return (int32_t)(uint32_t)bits;
+  case kU32:
+    return (uint32_t)bits;
+  case kI64:
+    return (int64_t)bits;
+  default:
+    return bits;
+  }
+}
+
+static void add_case(
+    int kind, int32_t sched, i128 lb, int64_t incr, int64_t chunk, long trip) {
+  if (kl_ncases == KL_MAXCASES) {
+    fprintf(stderr, "kmpcloop: too many cases\n");
+    exit(1);
+  }
+  // An empty loop ends one step before it starts.
+  i128 ub = trip ? lb + (i128)(trip - 1) * incr : lb - incr;
+  kl_cases[kl_ncases++] = (loop_case){kind, sched, lb, ub, incr, chunk, trip};
+}
+
+static void build_loop_cases(void) {
+  static const long trips[] = {1, 2, 3, 5, 8, 13, 64, 65, 100};
+  static const int64_t incrs[] = {1, 2, 7, -1, -3};
+  static const int64_t chunks[] = {0, 1, 3, 8};
+  kl_ncases = 0;
+  for (int k = kI32; k <= kU64; ++k)
+    for (int i = 0; i < (int)(sizeof(incrs) / sizeof(incrs[0])); ++i) {
+      int64_t incr = incrs[i];
+      // Mid-range: unsigned loops start high enough to count down.
+      i128 mid = k == kU32 || k == kU64 ? 1000 : -37;
+      add_case(k, kSchStatic, mid, incr, 0, 0);
+      for (int t = 0; t < (int)(sizeof(trips) / sizeof(trips[0])); ++t) {
+        long trip = trips[t];
+        i128 span = (i128)(trip - 1) * (incr > 0 ? incr : -incr);
+        add_case(k, kSchStatic, mid, incr, 0, trip);
+        add_case(k, kSchStatic | kSchMonotonic, mid, incr, 0, trip);
+        for (int c = 0; c < (int)(sizeof(chunks) / sizeof(chunks[0])); ++c)
+          add_case(k, kSchStaticChunked, mid, incr, chunks[c], trip);
+        // The smallest iteration at the type's minimum, and the largest at
+        // its maximum.
+        i128 lo = kind_min(k), hi = kind_max(k);
+        add_case(k, kSchStatic, incr > 0 ? lo : lo + span, incr, 0, trip);
+        add_case(k, kSchStatic, incr > 0 ? hi - span : hi, incr, 0, trip);
+      }
+    }
+}
+
+// Call the runtime for case `c` as a member; return the share as values.
+static void static_init(const loop_case *c, int32_t gtid, int32_t *plast,
+    i128 *lower, i128 *upper, i128 *stride) {
+  switch (c->kind) {
+  case kI32: {
+    int32_t l = (int32_t)c->lb, u = (int32_t)c->ub, st = 0;
+    __kmpc_for_static_init_4(&loop_loc, gtid, c->sched, plast, &l, &u, &st,
+        (int32_t)c->incr, (int32_t)c->chunk);
+    *lower = l, *upper = u, *stride = st;
+    break;
+  }
+  case kU32: {
+    uint32_t l = (uint32_t)c->lb, u = (uint32_t)c->ub;
+    int32_t st = 0;
+    __kmpc_for_static_init_4u(&loop_loc, gtid, c->sched, plast, &l, &u, &st,
+        (int32_t)c->incr, (int32_t)c->chunk);
+    *lower = l, *upper = u, *stride = st;
+    break;
+  }
+  case kI64: {
+    int64_t l = (int64_t)c->lb, u = (int64_t)c->ub, st = 0;
+    __kmpc_for_static_init_8(
+        &loop_loc, gtid, c->sched, plast, &l, &u, &st, c->incr, c->chunk);
+    *lower = l, *upper = u, *stride = st;
+    break;
+  }
+  default: {
+    uint64_t l = (uint64_t)c->lb, u = (uint64_t)c->ub;
+    int64_t st = 0;
+    __kmpc_for_static_init_8u(
+        &loop_loc, gtid, c->sched, plast, &l, &u, &st, c->incr, c->chunk);
+    *lower = l, *upper = u, *stride = st;
+    break;
+  }
+  }
+  __kmpc_for_static_fini(&loop_loc, gtid);
+}
+
+// One iteration of value `v`, run by `tid`.
+static void loop_visit(const loop_case *c, i128 v, int tid) {
+  i128 off = v - c->lb;
+  if (off % c->incr || off / c->incr < 0 || off / c->incr >= c->trip) {
+    __atomic_fetch_add(&kl_range_bad, 1, __ATOMIC_RELAXED);
+    return;
+  }
+  long k = (long)(off / c->incr);
+  __atomic_fetch_add(&kl_cov[k], 1, __ATOMIC_RELAXED);
+  kl_own[k] = tid;
+  if (k == c->trip - 1)
+    kl_last_runner = tid;
+}
+
+// Run the share of `tid` as compiled code would. At most trip + 1 visits, so
+// that a share that covers too much cannot run away.
+static void loop_member(const loop_case *c, int tid, int32_t gtid) {
+  int32_t last = 0;
+  i128 lower, upper, stride;
+  static_init(c, gtid, &last, &lower, &upper, &stride);
+  long budget = c->trip + 1;
+  bool up = c->incr > 0;
+  // A runtime may return its share in the IV type: 128-bit values, so the
+  // compares below are exact.
+  lower = as_kind(c->kind, (uint64_t)lower);
+  upper = as_kind(c->kind, (uint64_t)upper);
+  if ((c->sched & ~kSchMonotonic) == kSchStatic) {
+    for (i128 v = lower; (up ? v <= upper : v >= upper) && budget > 0;
+         v += c->incr, --budget)
+      loop_visit(c, v, tid);
+  } else {
+    for (i128 l = lower, u = upper;
+         (up ? l <= c->ub : l >= c->ub) && budget > 0;
+         l += stride, u += stride) {
+      i128 e = up ? (u < c->ub ? u : c->ub) : (u > c->ub ? u : c->ub);
+      for (i128 v = l; (up ? v <= e : v >= e) && budget > 0;
+           v += c->incr, --budget)
+        loop_visit(c, v, tid);
+      if (stride == 0)
+        break;
+    }
+  }
+  if (budget == 0)
+    __atomic_fetch_add(&kl_range_bad, 1, __ATOMIC_RELAXED);
+  if (last) {
+    __atomic_fetch_add(&kl_plast_count, 1, __ATOMIC_RELAXED);
+    kl_plast_tid = tid;
+  }
+}
+
+// After every member ran case `c`: check it, report, and reset.
+static long loop_check(const loop_case *c, int nth) {
+  long bad = 0;
+  long chunk = (c->sched & ~kSchMonotonic) == kSchStatic ? 0
+               : c->chunk < 1                            ? 1
+                                                         : c->chunk;
+  for (long k = 0; k < c->trip; ++k)
+    if (kl_cov[k] != 1 || kl_own[k] != expected_owner(k, c->trip, nth, chunk))
+      ++bad;
+  if (kl_plast_count != (c->trip > 0))
+    ++bad;
+  else if (c->trip > 0 && kl_plast_tid != kl_last_runner)
+    ++bad;
+  bad += kl_range_bad;
+  if (bad && getenv("POMP_TEST_VERBOSE"))
+    printf("kmpcloop bad: %s sched %d lb %lld incr %lld chunk %lld trip %ld "
+           "nth %d\n",
+        kind_name[c->kind], c->sched, (long long)c->lb, (long long)c->incr,
+        (long long)c->chunk, c->trip, nth);
+  memset(kl_cov, 0, sizeof(kl_cov));
+  kl_plast_count = kl_range_bad = 0;
+  kl_plast_tid = kl_last_runner = -1;
+  return bad;
+}
+
+#ifdef POMP
+// A loop over every value of the type: its trip count wraps to 0. pomp runs
+// it all on tid 0 (libomp does not support it). Check the shares only.
+static long full_range_member(int kind, int tid, int nth, int32_t gtid) {
+  loop_case c = {kind, kSchStatic, kind_min(kind), kind_max(kind), 1, 0, 0};
+  int32_t last = 0;
+  i128 lower, upper, stride;
+  static_init(&c, gtid, &last, &lower, &upper, &stride);
+  lower = as_kind(kind, (uint64_t)lower);
+  upper = as_kind(kind, (uint64_t)upper);
+  if (tid == 0 || nth == 1)
+    return lower != c.lb || upper != c.ub || !last;
+  return lower <= upper || last; // Empty, and not the last.
+}
+#endif
+
+static void test_kmpcloop(void) {
+  long bad = 0, cases = 0;
+  build_loop_cases();
+  for (int nth = 1; nth <= num_threads; ++nth) {
+    memset(kl_cov, 0, sizeof(kl_cov));
+    kl_plast_tid = kl_last_runner = -1;
+#pragma omp parallel num_threads(nth)
+    {
+      int tid = omp_get_thread_num(), n = omp_get_num_threads();
+      int32_t gtid = __kmpc_global_thread_num(&loop_loc);
+      if (tid == 0)
+        expect_team(n, nth);
+      for (int i = 0; i < kl_ncases; ++i) {
+        loop_member(&kl_cases[i], tid, gtid);
+#pragma omp barrier
+        if (tid == 0) {
+          bad += loop_check(&kl_cases[i], n);
+          ++cases;
+        }
+#pragma omp barrier
+      }
+#ifdef POMP
+      for (int k = kI32; k <= kU64; ++k)
+        if (full_range_member(k, tid, n, gtid))
+          __atomic_fetch_add(&bad, 1, __ATOMIC_RELAXED);
+#endif
+    }
+  }
+  printf("kmpcloop: %ld cases, bad %ld\n", cases, bad);
 }
 
 // -----------------------------------------------------------------------------
@@ -310,7 +646,8 @@ static void test_nested(void) {
       {"n", 1, 1, 4, false, false, true},
       {"bs", 4, 2, 2, true, false, false},
   };
-  int c;
+  int c, bad = 0;
+  int maxActive = omp_get_max_active_levels();
   for (c = 0; c < 4; ++c) {
     int teams[3];
     long sum;
@@ -318,10 +655,45 @@ static void test_nested(void) {
         cases[c].sn, teams, &sum);
     printf("nested %-5s teams %d/%d/%d sum %ld\n", cases[c].name, teams[0],
         teams[1], teams[2], sum);
+    // Every iteration ran once.
+    long expect = 0;
+    for (uint32_t bs = 0; bs < cases[c].BT; ++bs)
+      for (uint32_t m = 0; m < cases[c].MT; ++m)
+        for (uint32_t n = 0; n < cases[c].NT; ++n)
+          expect += (long)(bs * 10000 + m * 100 + n);
+    if (sum != expect)
+      ++bad;
+    // Team sizes, level by level. A level whose `if` is false, or that has no
+    // active level left, runs on one thread. The first active level is
+    // alone, so it gets min(request, limit) exactly. Every case has at most
+    // two levels with a true `if`; the inner teams of the second compete for
+    // the pool, so they only have bounds.
+    const uint32_t req[3] = {cases[c].BT, cases[c].MT, cases[c].NT};
+    const bool on[3] = {cases[c].sb, cases[c].sm, cases[c].sn};
+    int active = 0;
+    for (int l = 0; l < 3; ++l) {
+      int cap = (int)req[l] < num_threads ? (int)req[l] : num_threads;
+      if (!on[l] || active >= maxActive || cap < 2) {
+        if (teams[l] != 1)
+          ++bad;
+      } else if (active == 0) {
+        expect_team(teams[l], cap);
+        active = 1;
+      } else {
+        if (teams[l] < 1 || teams[l] > cap)
+          ++bad;
+        active = 2;
+      }
+    }
   }
   {
-    long s = 0;
+    long s = 0, expect = 0;
     uint32_t a = 3, b = 2, cc = 5, d = 7;
+    for (uint32_t e4 = 0; e4 < a; ++e4)
+      for (uint32_t e3 = 0; e3 < b; ++e3)
+        for (uint32_t e2 = 0; e2 < cc; ++e2)
+          for (uint32_t e1 = 0; e1 < d; ++e1)
+            expect += (long)(e4 * 1000 + e3 * 100 + e2 * 10 + e1);
 #pragma omp parallel for num_threads(num_threads) collapse(4)
     for (uint32_t e4 = 0; e4 < a; ++e4)
       for (uint32_t e3 = 0; e3 < b; ++e3)
@@ -330,7 +702,10 @@ static void test_nested(void) {
             __atomic_fetch_add(&s, (long)(e4 * 1000 + e3 * 100 + e2 * 10 + e1),
                 __ATOMIC_RELAXED);
     printf("collapse4 sum %ld\n", s);
+    if (s != expect)
+      ++bad;
   }
+  printf("nested: bad %d\n", bad);
 }
 
 // -----------------------------------------------------------------------------
@@ -351,6 +726,7 @@ static void test_stress(long iters) {
 #pragma omp barrier
       if (t == 0) {
         int i;
+        expect_team(omp_get_num_threads(), nth);
         for (i = 0; i < omp_get_num_threads(); ++i)
           total += hits[i];
         if (total != omp_get_num_threads())
@@ -374,6 +750,8 @@ static void test_barriers(long iters) {
 #pragma omp parallel num_threads(nth)
     {
       int t = omp_get_thread_num(), n = omp_get_num_threads();
+      if (t == 0)
+        expect_team(n, nth);
       for (int b = 0; b < nbar; ++b) {
         __atomic_store_n(&cell[t], it * 8 + b, __ATOMIC_RELAXED);
 #pragma omp barrier
@@ -405,6 +783,10 @@ static void test_barriers2(long iters) {
 #pragma omp parallel num_threads(n1)
     {
       int t1 = omp_get_thread_num(), m1 = omp_get_num_threads();
+      // The outer team is alone: exact. Inner teams compete for the pool
+      // (counted as "inactive inner", not a failure).
+      if (t1 == 0)
+        expect_team(m1, n1);
       for (int b1 = 0; b1 < nbar1; ++b1) {
         // Sizes differ between members and regions, from 1 to more than the
         // share, so that inner teams take workers from each other.
@@ -500,8 +882,11 @@ static void test_lockstep(long iters) {
       }
     }
   }
-  printf("lockstep: %ld cycles, bad %ld, short inner %ld\n", iters, bad,
-      inactive);
+  // The two level-2 teams take turns, each after the other's join, and each
+  // fits exactly in the pool threads the outer team leaves: every one must be
+  // full.
+  printf(
+      "lockstep: %ld cycles, bad %ld, short teams %ld\n", iters, bad, inactive);
 }
 
 // -----------------------------------------------------------------------------
@@ -518,9 +903,14 @@ static void test_cycles(long cycles) {
     enter_all();
     for (r = 0; r < 10; ++r) {
       long s = 0;
+      // The default team size, nthreads-var.
+      int want = omp_get_max_threads();
 #pragma omp parallel for
-      for (long i = 0; i < 1000; ++i)
+      for (long i = 0; i < 1000; ++i) {
+        if (i == 0) // Tid 0's first iteration.
+          expect_team(omp_get_num_threads(), want);
         __atomic_fetch_add(&s, i, __ATOMIC_RELAXED);
+      }
       if (s != 999L * 1000 / 2)
         ++bad;
     }
@@ -997,8 +1387,11 @@ static void test_critical(long iters) {
     int nth = 1 + (int)(it % num_threads);
 #pragma omp parallel num_threads(nth)
     {
-      if (omp_get_thread_num() == 0)
+      if (omp_get_thread_num() == 0) {
         members += omp_get_num_threads();
+        // The host thread never forks: it takes no pool thread.
+        expect_team(omp_get_num_threads(), nth);
+      }
       for (int k = 0; k < 10; ++k) {
 #pragma omp critical(crit)
         crit_bump();
@@ -1019,8 +1412,10 @@ static void test_critical(long iters) {
     int held = 0, passed = 0;
 #pragma omp parallel num_threads(2)
     {
+      if (omp_get_thread_num() == 0)
+        expect_team(omp_get_num_threads(), 2);
       if (omp_get_num_threads() < 2) {
-        passed = 1; // A team of 1: nothing to test.
+        passed = 1; // A team of 1: nothing to test (counted above).
       } else if (omp_get_thread_num() == 0) {
 #pragma omp critical(a)
         {
@@ -1064,6 +1459,8 @@ int main(int argc, char **argv) {
   start();
   if (!strcmp(test, "static"))
     test_static();
+  else if (!strcmp(test, "kmpcloop"))
+    test_kmpcloop();
   else if (!strcmp(test, "nested"))
     test_nested();
   else if (!strcmp(test, "stress"))
@@ -1095,6 +1492,8 @@ int main(int argc, char **argv) {
     fprintf(stderr, "unknown test %s\n", test);
     return 1;
   }
+  if (team_checks)
+    printf("short teams %ld of %ld\n", short_teams, team_checks);
   print_stats();
   release_all();
   return 0;

@@ -12,14 +12,14 @@
 # ------------
 # Tests (pass or fail):
 #
-#   make check-pomp          Quick tests, about 1 second. 20 tests at 4
+#   make check-pomp          Quick tests, about 1 second. 22 tests at 4
 #                            threads: OpenMP loops, nesting, barriers,
 #                            critical, the host protocol, auto-open, and
 #                            IRBuilder code. Also run by make check-unittest.
 #
 #   make check-pomp-all      All tests, a few minutes. The same programs, every
 #                            scenario, at 1 to 17 threads and every barrier and
-#                            spin setting: 2181 tests.
+#                            spin setting: 2255 tests.
 #
 #   make check-pomp-sweep    Exhaustive, a long time. Runs run_sweep.sh: the
 #                            same tests at 1 to 64 threads, with more
@@ -215,6 +215,7 @@ foreach(v ${POMP_TEST_VARIANTS})
   set(t pomp_test_${v})
   set(h pomp_host_test_${v})
   add_pomp_test(${v}.static ${q} ${t} ENV ${L4} ARGS static)
+  add_pomp_test(${v}.kmpcloop ${q} ${t} ENV ${L4} ARGS kmpcloop)
   add_pomp_test(${v}.host.reuse ${q} ${h} ENV ${L4} ARGS reuse)
   if(NOT v STREQUAL "tls")
     continue()
@@ -265,6 +266,7 @@ foreach(v ${POMP_TEST_VARIANTS})
         set(a pomp-all)
         # 1 active level.
         add_pomp_test(${c}.static ${a} ${t} ENV ${E} ARGS static)
+        add_pomp_test(${c}.kmpcloop ${a} ${t} ENV ${E} ARGS kmpcloop)
         add_pomp_test(${c}.nested ${a} ${t} ENV ${A1} ARGS nested)
         add_pomp_test(${c}.stress ${a} ${t} ENV ${E} ARGS stress ${N})
         add_pomp_test(${c}.barriers ${a} ${t} ENV ${E} ARGS barriers ${N4})

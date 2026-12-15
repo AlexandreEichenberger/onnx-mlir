@@ -22,11 +22,13 @@
 # build and limit, runs every test with POMP_TREE_BARRIER 2 (tree barrier from
 # 2 threads), 5 (the default) and 65 (central only), and POMP_SPIN 0 (sleep),
 # 200000 (spin 0.2 s) and auto (the default, adaptive). A run fails if it exits nonzero, or prints a nonzero
-# `bad` or `errors` count, or `short teams` in nestbench. Limits above the
+# `bad`, `errors` or `short teams` count (a region with fewer threads than
+# it must have). Limits above the
 # CPU count oversubscribe, and are slow with POMP_SPIN=200000.
 #
-#   1 active level : static (every team size up to the limit), nested (inner
-#                    levels serialized), stress, barriers, cycles
+#   1 active level : static and kmpcloop (every team size up to the limit),
+#                    nested (inner levels serialized), stress, barriers,
+#                    cycles
 #   2 active levels: nested (OMP_MAX_ACTIVE_LEVELS=2 and OMP_NUM_THREADS=4,4),
 #                    stress, barriers2, lockstep, nestbench for the shapes of
 #                    SHAPES that fit the limit, host nest and steal
@@ -89,6 +91,7 @@ for v in tls key; do
         A2="$E OMP_MAX_ACTIVE_LEVELS=2"
         # 1 active level.
         run $E "$T/pomp_test" static
+        run $E "$T/pomp_test" kmpcloop
         run $E OMP_MAX_ACTIVE_LEVELS=1 "$T/pomp_test" nested
         run $E "$T/pomp_test" stress $N
         run $E "$T/pomp_test" barriers $((N / 4))
