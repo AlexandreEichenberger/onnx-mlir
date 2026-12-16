@@ -589,7 +589,7 @@ bool extractConstantsToFile(ModuleOp &module, std::string filepath,
   OpBuilder::InsertionGuard guard(b);
   b.setInsertionPointToStart(module.getBody());
   std::string fname = llvm::sys::path::filename(filepath).str() + '\0';
-  fname = (isZOS(module)) ? krnl::a2e_s(fname) : fname;
+  fname = (isZOSEBCDIC(module)) ? krnl::a2e_s(fname) : fname;
   mlir::StringAttr valueAttr = mlir::StringAttr::get(context, fname);
   create.llvm.globalOp(LLVM::LLVMArrayType::get(llvmI8Ty, fname.size()),
       /*isConstant=*/true, LLVM::Linkage::Internal,
@@ -895,8 +895,8 @@ void emitCompilationInfo(ModuleOp &module, bool omitCompileInfo) {
   OpBuilder::InsertionGuard guard(b);
   b.setInsertionPointToStart(module.getBody());
   std::string jsonStringWithNull = jsonString + '\0';
-  jsonStringWithNull =
-      (isZOS(module)) ? krnl::a2e_s(jsonStringWithNull) : jsonStringWithNull;
+  jsonStringWithNull = isZOSEBCDIC(module) ? krnl::a2e_s(jsonStringWithNull)
+                                           : jsonStringWithNull;
   mlir::StringAttr valueAttr =
       mlir::StringAttr::get(context, jsonStringWithNull);
   LLVM::GlobalOp compilationInfoGlobalOp = create.llvm.globalOp(

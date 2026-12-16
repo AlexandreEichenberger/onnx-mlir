@@ -672,7 +672,8 @@ JNIEXPORT jobject JNICALL Java_com_ibm_onnxmlir_OMModel_main_1graph_1jni(
 }
 
 #ifdef __MVS__
-/* On z/OS, we convert entry point name in ASCII into EBCDIC for
+/* On z/OS, when this file is compiled in EBCDIC mode (the model's strings are
+ * then EBCDIC as well), we convert entry point name in ASCII into EBCDIC for
  * the omInputSignature/omOutputSignaturee function using __a2e_s.
  * However, __a2e_s converts in place so we need to make a copy of
  * the entry point name.
@@ -687,6 +688,12 @@ static inline char *conv(const char *str, size_t (*fptr)(char *)) {
   char *dup = strdup(str);
   if (dup == NULL)
     return NULL;
+
+  /* Compiled in ASCII mode (-fzos-le-char-mode=ascii; 'A' is 0x41): the
+   * model's strings are ASCII too (onnx-mlir --zos-char-mode=ascii), so
+   * there is nothing to convert. */
+  if ('A' == 0x41)
+    return dup;
 
   /* Convert ASCII to EBCDIC in place */
   if (fptr(dup) < 0) {

@@ -1,4 +1,4 @@
-// RUN: onnx-mlir --omit-compile-info --EmitLLVMIR --printIR %s | FileCheck %s --check-prefix=%if system-zos %{ZOS%} %else %{CHECK%}
+// RUN: onnx-mlir --omit-compile-info --EmitLLVMIR --printIR %if system-zos %{--zos-char-mode=ebcdic%} %s | FileCheck %s --check-prefix=%if system-zos %{ZOS%} %else %{CHECK%}
 
 module {
   func.func @main_graph(%arg0: tensor<?x?x?xf32>) -> tensor<?x?x?xf32> {

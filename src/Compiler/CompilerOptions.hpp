@@ -79,6 +79,16 @@ typedef enum {
   // clang-format on
 } ModelSize;
 
+// Character encoding of the strings in a model compiled for z/OS: entry point
+// names, signatures, compilation info and the constants file name. It must
+// match the character mode of the runtime that calls the model.
+typedef enum {
+  // clang-format off
+  zosEBCDIC,  // EBCDIC (IBM-1047): runtime and client compiled in EBCDIC mode.
+  zosASCII    // ASCII: runtime and client compiled in ASCII mode (PyRuntime).
+  // clang-format on
+} ZOSCharMode;
+
 typedef enum {
   // clang-format off
   NoReport,
@@ -148,6 +158,7 @@ extern std::string shapeInformationUB;                        // onnx-mlir only
 extern std::string shapeInformationLB;                        // onnx-mlir only
 extern std::string dimParams;                                 // onnx-mlir only
 extern ModelSize modelSize;                                   // onnx-mlir only
+extern ZOSCharMode zosCharMode;                               // onnx-mlir only
 extern bool storeConstantsToFile;                             // onnx-mlir only
 extern float constantsToFileTotalThreshold;                   // onnx-mlir only
 extern float constantsToFileSingleThreshold;                  // onnx-mlir only

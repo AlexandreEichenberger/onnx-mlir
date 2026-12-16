@@ -1,7 +1,7 @@
-// RUN: onnx-mlir --EmitLLVMIR --printIR %s | FileCheck %s --check-prefix=%if system-zos %{ZOS%} %else %{CHECK%}
+// RUN: onnx-mlir --EmitLLVMIR --printIR %if system-zos %{--zos-char-mode=ebcdic%} %s | FileCheck %s --check-prefix=%if system-zos %{ZOS%} %else %{CHECK%}
 
-// On a z/OS host the default target is z/OS, where the compilation info JSON
-// string is emitted in EBCDIC ("{" is \C0).
+// On a z/OS host the default target is z/OS. With --zos-char-mode=ebcdic, the
+// compilation info JSON string is emitted in EBCDIC ("{" is \C0).
 
 module {
   func.func @main_graph(%arg0: tensor<?x?x?xf32>) -> tensor<?x?x?xf32> {

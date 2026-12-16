@@ -813,7 +813,7 @@ private:
       return globalOp;
     };
 
-    bool zOS = isZOS(module);
+    bool zOS = isZOSEBCDIC(module);
     // NULL terminated entry point name.
     std::string terminatedEntryPointName = currentEntryPointName + '\0';
     terminatedEntryPointName = (zOS) ? krnl::a2e_s(terminatedEntryPointName)

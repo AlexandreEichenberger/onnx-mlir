@@ -117,6 +117,12 @@ llvm::ArrayRef<char> getRawData(mlir::KrnlGlobalOp &op);
 /// Check if the module is for z/OS or not.
 bool isZOS(mlir::ModuleOp module);
 
+/// Check if the module is for z/OS with its strings (entry point names,
+/// signatures, compilation info, constants file name) in EBCDIC. That is the
+/// case unless the module attribute "onnx-mlir.zos-char-mode" is "ascii"
+/// (onnx-mlir --zos-char-mode=ascii).
+bool isZOSEBCDIC(mlir::ModuleOp module);
+
 } // namespace krnl
 } // namespace onnx_mlir
 #endif

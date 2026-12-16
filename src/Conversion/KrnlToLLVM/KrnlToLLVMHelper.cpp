@@ -299,8 +299,8 @@ Operation *getFirstEntryOpInBlock(
         mlir::cast<StringAttr>(entryGlobalOp.getValue().value())
             .getValue()
             .str();
-    // Entry point name is encoded in EBCDIC on z/OS.
-    entryName = isZOS(module) ? krnl::e2a_s(entryName) : entryName;
+    // Entry point name may be encoded in EBCDIC on z/OS.
+    entryName = isZOSEBCDIC(module) ? krnl::e2a_s(entryName) : entryName;
 
     // Erase the null symbol.
     entryName.erase(
@@ -342,6 +342,13 @@ bool isZOS(ModuleOp module) {
     zOS =
         llvm::Triple(mlir::cast<StringAttr>(mtripleAttr).getValue()).isOSzOS();
   return zOS;
+}
+
+bool isZOSEBCDIC(ModuleOp module) {
+  if (!isZOS(module))
+    return false;
+  auto charMode = module->getAttrOfType<StringAttr>("onnx-mlir.zos-char-mode");
+  return !charMode || charMode.getValue() != "ascii";
 }
 
 void equalOrFailed(ModuleOp &module, OpBuilder &rewriter, Location loc,

@@ -215,11 +215,12 @@ static void loadMLIR(std::string inputFilename, mlir::MLIRContext &context,
 // Tailor LLVMIR to add features that cannot be done with MLIR LLVMIR.
 static void tailorLLVMIR(llvm::Module &llvmModule) {
   llvm::LLVMContext &ctx = llvmModule.getContext();
-  // Emit metadata "zos_le_char_mode" for z/OS. Use EBCDIC codepage by default.
+  // Emit metadata "zos_le_char_mode" for z/OS, as set by --zos-char-mode.
   if (llvm::Triple(getTargetTripleOption()).isOSzOS()) {
     StringRef charModeKey = "zos_le_char_mode";
     if (!llvmModule.getModuleFlag(charModeKey)) {
-      auto val = llvm::MDString::get(ctx, "ebcdic");
+      auto val = llvm::MDString::get(
+          ctx, zosCharMode == zosASCII ? "ascii" : "ebcdic");
       llvmModule.addModuleFlag(llvm::Module::Error, charModeKey, val);
     }
   }
@@ -948,6 +949,12 @@ static int setupModule(mlir::OwningOpRef<ModuleOp> &module,
       StringAttr::get(&context, mtriple));
   moduleOp.setAttr(LLVM::LLVMDialect::getDataLayoutAttrName(),
       StringAttr::get(&context, getDataLayout(loc)));
+  // On z/OS, record the encoding of the strings the lowering to LLVM emits
+  // (see krnl::isZOSEBCDIC).
+  if (llvm::Triple(mtriple).isOSzOS())
+    moduleOp.setAttr("onnx-mlir.zos-char-mode",
+        StringAttr::get(
+            &context, zosCharMode == zosASCII ? "ascii" : "ebcdic"));
 
   // Set a tag that will be used to postfix symbols in the generated
   // LLVMIR. By default, use the filename (without extension) of the input onnx

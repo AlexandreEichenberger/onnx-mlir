@@ -76,6 +76,7 @@ int repeatOnnxTransform;                               // onnx-mlir only
 std::string shapeInformation;                          // onnx-mlir only
 std::string dimParams;                                 // onnx-mlir only
 ModelSize modelSize;                                   // onnx-mlir only
+ZOSCharMode zosCharMode;                               // onnx-mlir only
 bool storeConstantsToFile;                             // onnx-mlir only
 float constantsToFileTotalThreshold;                   // onnx-mlir only
 float constantsToFileSingleThreshold;                  // onnx-mlir only
@@ -537,6 +538,34 @@ static llvm::cl::opt<ModelSize, true> modelSizeOpt("modelSize",
             "Generate code for the large model. "
             "Global constants are put into large read-only data section.")),
     llvm::cl::init(small), llvm::cl::cat(OnnxMlirOptions),
+    llvm::cl::ValueRequired);
+
+// Default: the character mode onnx-mlir itself was compiled in, when it runs on
+// z/OS ('A' is 0x41 only in ASCII mode), so that models match the runtime
+// built with it. Elsewhere (cross-compiling), EBCDIC.
+#if defined(__MVS__)
+static constexpr ZOSCharMode defaultZOSCharMode =
+    ('A' == 0x41) ? zosASCII : zosEBCDIC;
+#else
+static constexpr ZOSCharMode defaultZOSCharMode = zosEBCDIC;
+#endif
+
+static llvm::cl::opt<ZOSCharMode, true> zosCharModeOpt("zos-char-mode",
+    llvm::cl::desc(
+        "Character encoding of the strings in a model compiled for z/OS "
+        "(entry point names, signatures, compilation info). It must match the "
+        "character mode the runtime and the calling program were compiled in "
+        "(-fzos-le-char-mode). Ignored for other targets.\n"
+        "Default: the mode onnx-mlir was compiled in when it runs on z/OS, "
+        "ebcdic otherwise."),
+    llvm::cl::location(zosCharMode),
+    llvm::cl::values(clEnumValN(zosEBCDIC, "ebcdic",
+                         "EBCDIC, for runtimes and clients compiled in EBCDIC "
+                         "mode (the Open XL default)."),
+        clEnumValN(zosASCII, "ascii",
+            "ASCII, for runtimes and clients compiled with "
+            "-fzos-le-char-mode=ascii (required for Python/PyRuntime).")),
+    llvm::cl::init(defaultZOSCharMode), llvm::cl::cat(OnnxMlirOptions),
     llvm::cl::ValueRequired);
 
 static llvm::cl::opt<bool, true> storeConstantsToFileOpt(
