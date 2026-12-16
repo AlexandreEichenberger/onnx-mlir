@@ -494,12 +494,15 @@ it, so pomp's first use registers `pthread_atfork` handlers, once per process:
   loads a model (a server that forks its workers) leaves its children free. After an open, a
   fork from a pool thread or from inside a region aborts the child; the parent goes on.
 
-The handlers are code of the library that contains pomp, usually a model's `.so`. glibc drops
-them when the library is unloaded; macOS does not, so on other systems pomp first pins its
-library (`RTLD_NODELETE`), or registers nothing if it cannot. On macOS a model's `.so` thus stays
+The handlers are code of the library that contains pomp, usually a model's `.so`. glibc and z/OS
+drop them when the library is unloaded; macOS does not, so there pomp first pins its library
+(`RTLD_NODELETE`), or registers nothing if it cannot. On macOS a model's `.so` thus stays
 loaded once it has run pomp code, and a child forked after its session is gone runs on one
 thread if the pool had been opened.
-`-DPOMP_ATFORK=0` leaves the handler out; it is the default on z/OS, where the host is a JVM.
+`-DPOMP_ATFORK=0` leaves the handlers out. Until 2026-12, that was the default on z/OS, where
+the host is usually a JVM; but a C, C++ or Python host there forks as elsewhere, and without the
+handlers its children hang (in their first region after an open, or in a region they were
+forked from).
 
 **S26. Auto-open: no host opens** (`auto`, pomp built with `POMP_AUTO_OPEN=1`).
 

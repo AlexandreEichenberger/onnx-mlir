@@ -54,15 +54,18 @@
 #define POMP_AUTO_OPEN 0
 #endif
 
-// The fork() handler (see "fork()" in pompPool.inc): on, but on z/OS. Elsewhere
-// than glibc it pins this library, with dladdr and dlopen.
-#if !defined(POMP_ATFORK) && defined(__MVS__)
-#define POMP_ATFORK 0
-#elif !defined(POMP_ATFORK)
+// The fork() handlers (see "fork()" in pompPool.inc): on unless built with
+// -DPOMP_ATFORK=0. A system that keeps the handlers of an unloaded library
+// (macOS) needs that library pinned, with dladdr and dlopen (POMP_ATFORK_PIN);
+// glibc and z/OS drop them at the unload, and z/OS has neither call.
+#ifndef POMP_ATFORK
 #define POMP_ATFORK 1
 #endif
-#if POMP_ATFORK && !defined(__GLIBC__)
+#if POMP_ATFORK && !defined(__GLIBC__) && !defined(__MVS__)
+#define POMP_ATFORK_PIN 1
 #include <dlfcn.h>
+#else
+#define POMP_ATFORK_PIN 0
 #endif
 
 namespace {
@@ -161,36 +164,47 @@ namespace {
 // -----------------------------------------------------------------------------
 
 #if POMP_ATFORK
+} // namespace
+
+// C linkage, as z/OS requires of fork handlers written in C++; static, so not
+// exported.
+extern "C" {
+
 // In the parent, before the fork: hold the locks of the data a child reads.
 // Only pomp code takes them, never for long, and never while it forks.
-void forkPrepare() {
+static void pompForkPrepare(void) {
   settings.lockForFork();
   rootRegistry.lockForFork();
 }
 
 // In the parent, after.
-void forkParent() {
+static void pompForkParent(void) {
   rootRegistry.unlockAfterFork();
   settings.unlockAfterFork();
 }
 
 // In the child, the only thread: every lock and sleep again, then the pool.
-void forkChild() {
+static void pompForkChild(void) {
   settings.reinitInChild();
   rootRegistry.reinitInChild();
   criticalSleep.init();
   pool.forkChild();
 }
 
+} // extern "C"
+
+namespace {
+
 // Once, at init.
 void registerForkHandlers() {
-#if !defined(__GLIBC__)
+#if POMP_ATFORK_PIN
   Dl_info info;
-  if (!dladdr(reinterpret_cast<void *>(&forkChild), &info) || !info.dli_fname ||
+  if (!dladdr(reinterpret_cast<void *>(&pompForkChild), &info) ||
+      !info.dli_fname ||
       !dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE))
     return;
 #endif
-  pthread_atfork(forkPrepare, forkParent, forkChild);
+  pthread_atfork(pompForkPrepare, pompForkParent, pompForkChild);
 }
 #endif
 

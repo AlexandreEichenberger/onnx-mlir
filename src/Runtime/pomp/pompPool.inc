@@ -170,9 +170,9 @@ POMP_CONSTINIT Pool pool;
 //   leaves its children free to open their own.
 //
 // The handlers are registered at init, so also before any open, and stay
-// registered until the library is unloaded. glibc drops them then; macOS does
-// not, so elsewhere pomp first pins its library (or registers nothing). Left
-// out on z/OS (POMP_ATFORK), where the host is a JVM. The handlers themselves
+// registered until the library is unloaded. glibc and z/OS drop them then;
+// macOS does not, so there pomp first pins its library (or registers nothing;
+// POMP_ATFORK_PIN). -DPOMP_ATFORK=0 leaves them out. The handlers themselves
 // are in pomp.cpp, after every structure they touch.
 // -----------------------------------------------------------------------------
 
