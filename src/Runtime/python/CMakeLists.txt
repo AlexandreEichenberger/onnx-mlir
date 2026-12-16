@@ -182,3 +182,10 @@ if (SKBUILD)
   )
 endif()
 
+# On z/OS, as on Windows, a DLL cannot leave symbols unresolved to be bound at
+# load time: link the Python extension modules against Python's side deck
+# (libpython3.X.x), which Python3::Python points to.
+if (CMAKE_SYSTEM_NAME STREQUAL "OS390")
+  target_link_libraries(PyRuntimeC PRIVATE Python3::Python)
+  target_link_libraries(PyOMCompileC PRIVATE Python3::Python)
+endif()
