@@ -47,6 +47,12 @@ add_custom_target(OMRuntimeTestModel
 
 add_library(OMRuntimeTestModelLibrary SHARED IMPORTED)
 add_dependencies(OMRuntimeTestModelLibrary OMRuntimeTestModel)
+if (CMAKE_SYSTEM_NAME STREQUAL "OS390")
+  # z/OS shared libraries are DLLs: linking against them needs the .x side deck.
+  set_target_properties(OMRuntimeTestModelLibrary PROPERTIES
+    IMPORTED_IMPLIB ${CMAKE_CURRENT_BINARY_DIR}/${OMRuntimeTestModelLibraryName}${CMAKE_IMPORT_LIBRARY_SUFFIX}
+    )
+endif()
 if (WIN32)
   set_target_properties(OMRuntimeTestModelLibrary PROPERTIES
     IMPORTED_LOCATION ${CMAKE_CURRENT_BINARY_DIR}/${OMRuntimeTestModelLibraryName}${CMAKE_SHARED_LIBRARY_SUFFIX}
