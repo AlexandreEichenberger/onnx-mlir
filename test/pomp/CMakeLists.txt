@@ -257,6 +257,7 @@ foreach(v ${POMP_TEST_VARIANTS})
   add_pomp_test(${v}.host.tworoots ${q} ${h} ENV ${L4} ARGS tworoots)
   add_pomp_test(${v}.host.late ${q} ${h} ENV ${L4} ARGS late)
   add_pomp_test(${v}.host.fork ${q} ${h} ENV ${L4} POMP_SPIN=0 ARGS fork 5)
+  add_pomp_test(${v}.host.forklocks ${q} ${h} ENV ${L4} ARGS forklocks 20)
   add_pomp_test(${v}.host.nolimit ${q} ${h} ENV POMP_SPIN=0 ARGS nolimit 20 4)
 endforeach()
 add_pomp_test(auto.host.auto pomp-quick pomp_host_test_auto ENV ${L4} ARGS auto)
@@ -358,6 +359,10 @@ foreach(v ${POMP_TEST_VARIANTS})
     add_pomp_test(${c}.a2.host.lateopen pomp-all ${h}
       ENV ${S0} OMP_MAX_ACTIVE_LEVELS=2 ARGS lateopen ${L})
     add_pomp_test(${c}.host.options pomp-all ${h} ARGS options ${L})
+    # Not under TSan: the children start threads after a fork of a process
+    # with threads, which TSan does not support.
+    add_pomp_test(${c}.host.forklocks pomp-all ${h}
+      ENV OMP_THREAD_LIMIT=${L} ARGS forklocks 100)
     add_pomp_test(${c}.n3.host.options pomp-all ${h}
       ENV OMP_NUM_THREADS=3 POMP_SPIN=7 ARGS options ${L})
   endforeach()

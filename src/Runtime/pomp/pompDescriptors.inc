@@ -244,6 +244,13 @@ public:
     POMP_STAT_STOP(kStatSleepNs, t0);
   }
   void clearPost() { post_.clear(); }
+  // In the child of a fork(), the only thread: initialize the sleep again, as
+  // a thread of the parent may have been inside its post(). The one exception
+  // to rule 2 of "Roots": no late waker exists in the child.
+  void reinitPostInChild() {
+    if (initialized_)
+      post_.init();
+  }
 
   // Take this slot if no thread is in the pool as it; `observed` gets the
   // presence on failure.

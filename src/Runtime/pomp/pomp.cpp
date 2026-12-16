@@ -157,6 +157,44 @@ namespace {
 // clang-format on
 
 // -----------------------------------------------------------------------------
+// fork(): the handlers (see "fork()" in pompPool.inc)
+// -----------------------------------------------------------------------------
+
+#if POMP_ATFORK
+// In the parent, before the fork: hold the locks of the data a child reads.
+// Only pomp code takes them, never for long, and never while it forks.
+void forkPrepare() {
+  settings.lockForFork();
+  rootRegistry.lockForFork();
+}
+
+// In the parent, after.
+void forkParent() {
+  rootRegistry.unlockAfterFork();
+  settings.unlockAfterFork();
+}
+
+// In the child, the only thread: every lock and sleep again, then the pool.
+void forkChild() {
+  settings.reinitInChild();
+  rootRegistry.reinitInChild();
+  criticalSleep.init();
+  pool.forkChild();
+}
+
+// Once, at init.
+void registerForkHandlers() {
+#if !defined(__GLIBC__)
+  Dl_info info;
+  if (!dladdr(reinterpret_cast<void *>(&forkChild), &info) || !info.dli_fname ||
+      !dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE))
+    return;
+#endif
+  pthread_atfork(forkPrepare, forkParent, forkChild);
+}
+#endif
+
+// -----------------------------------------------------------------------------
 // Initialization, at the first call of any entry point
 // -----------------------------------------------------------------------------
 
@@ -172,6 +210,10 @@ void initOnce() {
     Self::createStorage();
     rootRegistry.init();
     criticalSleep.init();
+#if POMP_ATFORK
+    // Last: the handlers use every structure above.
+    registerForkHandlers();
+#endif
     initState.store(2, Order::Release);
   } else {
     while (initState.load(Order::Acquire) != 2)

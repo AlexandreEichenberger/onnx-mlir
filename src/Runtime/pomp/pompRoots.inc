@@ -21,7 +21,8 @@ struct Root {
   Thread thread;
   Team levelOne;
   Team levelTwo;
-  Root *next; // In the free list.
+  Root *next;    // In the free list.
+  Root *nextAll; // In the list of all Roots, never unlinked.
 };
 
 // The Roots: those in use, one per root, and the free list.
@@ -33,6 +34,13 @@ public:
   Thread &acquire();
   // The key's destructor: the thread of `r` has ended.
   void recycle(Root &r);
+  // fork(): hold the lock across it, so that the free list is whole in the
+  // child; then release it in the parent. In the child, the only thread,
+  // initialize the lock and every Root's sleep again (Thread::
+  // reinitPostInChild).
+  void lockForFork() { mutex_.lock(); }
+  void unlockAfterFork() { mutex_.unlock(); }
+  void reinitInChild();
 
 private:
   // A new Root, zeroed and initialized; under mutex_.
@@ -40,6 +48,7 @@ private:
 
   Mutex mutex_;
   Root *free_ = nullptr; // Under mutex_.
+  Root *all_ = nullptr;  // Every Root allocated; under mutex_.
   int32_t count_ = 0;    // Roots allocated; under mutex_.
   pthread_key_t exitKey_{};
 };
@@ -115,6 +124,8 @@ Root *RootRegistry::allocate() {
   b->thread.initIdentity(0, &b->levelOne, &b->levelTwo);
   b->levelOne.init(int32_t(index), b->thread);
   b->levelTwo.init(int32_t(index + 1), b->thread);
+  b->nextAll = all_;
+  all_ = b;
   ++count_;
   POMP_STAT(kStatRoots);
   return b;
@@ -148,6 +159,13 @@ void RootRegistry::recycle(Root &r) {
   ScopedLock<Mutex> lock(mutex_);
   r.next = free_;
   free_ = &r;
+}
+
+// No lock: the child of a fork() has one thread.
+void RootRegistry::reinitInChild() {
+  mutex_.init();
+  for (Root *r = all_; r; r = r->nextAll)
+    r->thread.reinitPostInChild();
 }
 
 inline Thread &Thread::currentOrNewRoot() {

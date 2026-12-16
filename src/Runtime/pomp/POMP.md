@@ -472,23 +472,33 @@ leader alone. When the team ends, its leader releases A's workers, as cycle B is
 they return `POMP_OK` to the host, and joining them does not hang. B's threads then enter, and
 B's regions get full teams of them.
 
-**S25. `fork()`** (`fork`).
+**S25. `fork()`** (`fork`, `forklocks`).
 
-A child gets only the forking thread, and a copy of the pool: left as is, it would wait at its
-first join for the parent's pool threads, and `pomp_close_pool_and_join_pthreads` would join
-them. So the first open registers a `pthread_atfork` handler, once per process, that runs only in
-the child: it closes the pool and forgets its threads. The child's regions then run on one
-thread, the first with a warning, its opens return `POMP_ERR_STATE`, and closing, joining and
-waiting return at once. A child that is to use threads loads its model after the fork, or is
-spawned. A process that never opened a pool registers nothing, and its children open pools as
-any process does: with auto-open (S26) the pool opens at the first region, not at load, so
-that a parent that only loads a model (a server that forks its workers) leaves its children
-free. A fork from a pool thread or from inside a region aborts the child; the parent goes on.
+A child gets only the forking thread, and a copy of pomp's memory. Two things would go wrong in
+it, so pomp's first use registers `pthread_atfork` handlers, once per process:
 
-The handler is code of the library that contains pomp, usually a model's `.so`. glibc drops it
-when the library is unloaded; macOS does not, so on other systems pomp first pins its library
-(`RTLD_NODELETE`), or registers nothing if it cannot. On macOS a model's `.so` thus stays loaded
-after its first open, and a child forked after its session is gone still runs on one thread.
+- **Locks.** Another thread of the parent may hold one of pomp's locks at the fork: the Root
+  registry's (taken at each thread's first region and at each thread's exit), the settings'
+  (`pomp_set_option`), or the mutex of a sleep it is posting to. Left as is, the lock stays held
+  in the child, which hangs at its first use. So the handlers hold the locks of the data a
+  child reads, the settings and the Roots' free list, across the fork, so that no change is
+  half done, and the child initializes every lock and sleep again: no other thread exists in it
+  to hold one.
+- **The pool, if the parent ever opened one.** Left as is, the child would wait at its first
+  join for the parent's pool threads, and `pomp_close_pool_and_join_pthreads` would join them.
+  So the child closes the pool and forgets its threads. Its regions then run on one thread, the
+  first with a warning, its opens return `POMP_ERR_STATE`, and closing, joining and waiting
+  return at once. A child that is to use threads loads its model after the fork, or is
+  spawned. A child of a process that never opened a pool opens pools as any process does: with
+  auto-open (S26) the pool opens at the first region, not at load, so that a parent that only
+  loads a model (a server that forks its workers) leaves its children free. After an open, a
+  fork from a pool thread or from inside a region aborts the child; the parent goes on.
+
+The handlers are code of the library that contains pomp, usually a model's `.so`. glibc drops
+them when the library is unloaded; macOS does not, so on other systems pomp first pins its
+library (`RTLD_NODELETE`), or registers nothing if it cannot. On macOS a model's `.so` thus stays
+loaded once it has run pomp code, and a child forked after its session is gone runs on one
+thread if the pool had been opened.
 `-DPOMP_ATFORK=0` leaves the handler out; it is the default on z/OS, where the host is a JVM.
 
 **S26. Auto-open: no host opens** (`auto`, pomp built with `POMP_AUTO_OPEN=1`).
@@ -1120,6 +1130,7 @@ clang (or Apple clang).
 | `pomp_test cycles N` | Enter, run 10 regions, close: the per-inference pattern | 20000 cycles, no errors; about 200 µs per cycle at limit 8, mostly `pthread_create`/`join` in the test host |
 | `pomp_test bench`, `loop`, `nestbench N n1 n2` | Timings: empty fork/join and barrier; one loop region; an outer team of n1 whose members each fork n2 threads for a loop. `POMP_TEST_CPUS` pins thread t to the t-th CPU listed, for pomp and libomp alike | See `test/pomp/run_bench.sh`, which runs them against libomp |
 | `pomp_host_test <scenario>` | Host protocol scenarios S1–S23 above, and `latency` (leader time in `pomp_close_pool`) | All pass at limits 2, 3, 4, 8 and 16, `POMP_SPIN` 0 and `auto`, both barrier kinds, both thread-slot variants (774 runs); `latepost` also 3000 cycles at limits 2 to 16; no ThreadSanitizer reports. Limit 1 is not a supported test configuration: `late` and `swap` assume a slot 1 exists |
+| `pomp_host_test forklocks` | S25, locks: forks before any open while other threads start and end roots and set options; each child starts a root, sets an option, opens a pool of its own and gets full teams | 200 forks, no child hung, at limits 1 and 4 (macOS arm64); before the fix, 4 children of 10 hung |
 | `pomp_host_test fork` | S25: a child forked before any open (full teams), with the pool open (idle, and with another root's team running): one thread, open refused, no join; a fork inside a region by the leader and a worker aborts the child | No errors at limits 2, 3, 8 and 16, `POMP_SPIN` 0 and `auto`, both barrier kinds, both thread-slot variants (macOS arm64). With `-DPOMP_ATFORK=0` the child hangs, or aborts in the join |
 | `pomp_host_test auto` | S26, with pomp built with `POMP_AUTO_OPEN=1`: the first region opens the pool, later ones get full teams, host opens find it open, a forked child stays on one thread; without a limit, one thread and no pool; with `exit`, the process exits while another thread's team runs | No errors at limits 2, 4, 8, 16 and 18, and with `OMP_NUM_THREADS=4` alone (macOS arm64); the first region has a full team in every run; the exit inside a team returns |
 | `pomp_irbuilder_test` | Code from `-fopenmp-enable-irbuilder`, the OpenMPIRBuilder path MLIR uses, which calls `__kmpc_global_thread_num` on workers | Correct at limits 1, 4, 18; also with `POMP_USE_PTHREAD_KEY` |

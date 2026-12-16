@@ -48,6 +48,21 @@ public:
   void freeze();
   // Read the environment, once, at init.
   void init();
+  // fork(): hold the locks across it, so that no setting is halfway through
+  // a change (in the order setOption takes them); then release them in the
+  // parent, and initialize them again in the child, the only thread.
+  void lockForFork() {
+    optionMutex_.lock();
+    limitMutex_.lock();
+  }
+  void unlockAfterFork() {
+    limitMutex_.unlock();
+    optionMutex_.unlock();
+  }
+  void reinitInChild() {
+    optionMutex_.init();
+    limitMutex_.init();
+  }
   // Where the limit comes from, for OMP_DISPLAY_ENV.
   enum LimitSource : int8_t { kLimitEnv, kLimitNumThreads, kLimitFallback };
   // Fix the limit, once: OMP_THREAD_LIMIT if set (at init), else the one the

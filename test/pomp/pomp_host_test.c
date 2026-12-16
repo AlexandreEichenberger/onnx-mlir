@@ -51,6 +51,9 @@
 //              are entered by the next cycle's threads
 //   fork     : S25, fork() before an open, with the pool open, and inside
 //              a region (the child aborts)
+//   forklocks: S25, fork() before any open while other threads take pomp's
+//              locks (first regions, thread exits, pomp_set_option): each
+//              child must still start roots, set options, and open a pool
 //   auto     : S26, pomp built with POMP_AUTO_OPEN=1: the first region opens
 //              a pool of pomp's threads if a limit is set (none: one
 //              thread), hosts then find it open; a forked child stays on one
@@ -1574,6 +1577,92 @@ static void test_fork(long cycles) {
 }
 
 // -----------------------------------------------------------------------------
+// S25, locks: fork() before any open, while other threads take pomp's locks.
+// Short-lived host threads each run a region (their first: a Root taken under
+// the Root registry's lock) and exit (the Root returned under it), and a
+// thread sets options (the settings' locks), all without pause. A lock held
+// at the fork must not stay held in the child: each child starts a host
+// thread that runs regions, sets an option, then opens a pool of its own and
+// uses it. A hang ends the child by SIGALRM.
+// -----------------------------------------------------------------------------
+
+static atomic_int forklocks_stop;
+
+static void *forklocks_root(void *arg) {
+  (void)arg;
+  __kmpc_fork_call(NULL, 0, (void *)fork_busy_body);
+  return NULL;
+}
+
+static void *forklocks_churn(void *arg) {
+  (void)arg;
+  while (!atomic_load(&forklocks_stop)) {
+    pthread_t t;
+    pthread_create(&t, NULL, forklocks_root, NULL);
+    pthread_join(t, NULL);
+  }
+  return NULL;
+}
+
+static void *forklocks_setter(void *arg) {
+  (void)arg;
+  while (!atomic_load(&forklocks_stop)) {
+    pomp_set_option("POMP_SPIN", "auto");
+    pomp_set_option("OMP_MAX_ACTIVE_LEVELS", "1");
+  }
+  return NULL;
+}
+
+static void *forklocks_child_root(void *arg) {
+  (void)arg;
+  CHECK(run_region() == 1 && run_region() == 1); // No pool yet.
+  return NULL;
+}
+
+static void forklocks_child(void) {
+  int n = 0;
+  pthread_t t;
+  alarm(20);
+  errors = 0;
+  pthread_create(&t, NULL, forklocks_child_root, NULL);
+  pthread_join(t, NULL);
+  CHECK(pomp_set_option("OMP_MAX_ACTIVE_LEVELS", "1") == POMP_OK);
+  CHECK(pomp_open_pool_and_create_pthreads(0, &n) == POMP_OK && n == limit);
+  wait_pool_size(limit - 1);
+  CHECK(run_region() == limit);
+  CHECK(pomp_close_pool_and_join_pthreads() == POMP_OK);
+  _exit(errors ? 1 : 0);
+}
+
+static void test_forklocks(long cycles) {
+  pthread_t churn[2], setter;
+  long hung = 0;
+  for (int k = 0; k < 2; ++k)
+    pthread_create(&churn[k], NULL, forklocks_churn, NULL);
+  pthread_create(&setter, NULL, forklocks_setter, NULL);
+  for (long c = 0; c < cycles; ++c) {
+    int st = 0;
+    fflush(stdout);
+    fflush(stderr);
+    pid_t pid = fork();
+    if (pid == 0)
+      forklocks_child();
+    waitpid(pid, &st, 0);
+    if (WIFSIGNALED(st) && WTERMSIG(st) == SIGALRM)
+      ++hung;
+    CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+  }
+  atomic_store(&forklocks_stop, 1);
+  for (int k = 0; k < 2; ++k)
+    pthread_join(churn[k], NULL);
+  pthread_join(setter, NULL);
+  // The parent never opened: its regions run alone, and it may still open.
+  CHECK(run_region() == 1);
+  printf("forklocks: %ld forks, %ld children hung, errors %ld\n", cycles, hung,
+      (long)errors);
+}
+
+// -----------------------------------------------------------------------------
 // S26: auto-open (pomp built with POMP_AUTO_OPEN=1). No host opens: the first
 // region opens a pool of pomp's own threads if a limit is set, and later
 // regions get full teams; a host's open then finds it open. Without a limit,
@@ -1715,6 +1804,8 @@ int main(int argc, char **argv) {
     test_adopt(n);
   else if (!strcmp(test, "fork"))
     test_fork(n);
+  else if (!strcmp(test, "forklocks"))
+    test_forklocks(n);
   else {
     fprintf(stderr, "unknown test %s\n", test);
     return 1;

@@ -148,43 +148,50 @@ POMP_CONSTINIT Pool pool;
 // -----------------------------------------------------------------------------
 // fork()
 //
-// A child gets only the forking thread, and a copy of the pool: it would
-// recruit the parent's idle threads, which do not exist in it, and wait for
-// them forever; and pomp_close_pool_and_join_pthreads would join them. So the
-// first open registers a handler that, in the child, closes the pool and
-// forgets its threads: the child's regions run on one thread, the first with a
-// warning, and its opens are refused. A child that is to use threads loads its
-// model after the fork, or is spawned. A fork from a pool thread or inside a
-// region is an error: the child could not finish the region.
+// A child gets only the forking thread, and a copy of pomp's memory. Two
+// things would go wrong in it:
 //
-// The handler stays registered until the library is unloaded. glibc drops it
-// then; macOS does not, so elsewhere pomp first pins its library (or registers
-// nothing). Left out on z/OS (POMP_ATFORK), where the host is a JVM.
+// - Locks and sleeps. Another thread of the parent may have held any of pomp's
+//   locks at the fork, or been inside a post() (a mutex and a condition):
+//   left as they are, they stay held in the child, which hangs at its first
+//   use. So the handlers hold, across the fork, the locks of the data a child
+//   reads (the settings and the Roots' free list), so that none is halfway
+//   through a change; then, in the child, initialize every lock and sleep
+//   again: no other thread exists to hold one.
+//
+// - The pool, if the parent ever opened one. The child would recruit the
+//   parent's idle threads, which do not exist in it, and wait for them
+//   forever; and pomp_close_pool_and_join_pthreads would join them. So the
+//   child closes the pool and forgets its threads: the child's regions run on
+//   one thread, the first with a warning, and its opens are refused. A child
+//   that is to use threads loads its model after the fork, or is spawned. A
+//   fork, after an open, from a pool thread or inside a region is an error:
+//   the child could not finish the region. A parent that never opened a pool
+//   leaves its children free to open their own.
+//
+// The handlers are registered at init, so also before any open, and stay
+// registered until the library is unloaded. glibc drops them then; macOS does
+// not, so elsewhere pomp first pins its library (or registers nothing). Left
+// out on z/OS (POMP_ATFORK), where the host is a JVM. The handlers themselves
+// are in pomp.cpp, after every structure they touch.
 // -----------------------------------------------------------------------------
 
-#if POMP_ATFORK
-void forkChildHandler() { pool.forkChild(); }
-
-// Once, at the first open.
-void registerForkHandler() {
-#if !defined(__GLIBC__)
-  Dl_info info;
-  if (!dladdr(reinterpret_cast<void *>(&forkChildHandler), &info) ||
-      !info.dli_fname ||
-      !dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE))
-    return;
-#endif
-  pthread_atfork(nullptr, nullptr, forkChildHandler);
-}
-#endif
-
-// The only thread. Its locks may have been held by a thread of the parent.
+// The only thread: the pool's locks and its descriptors' sleeps may have been
+// held by threads of the parent. Then, if the parent ever opened a pool,
+// forget it.
 void Pool::forkChild() {
+  openMutex_.init();
+  pthreadsMutex_.init();
+  if (allocated_.load(Order::Relaxed))
+    for (int32_t slot = 1; slot < settings.limit(); ++slot)
+      threads[slot].reinitPostInChild();
+  // Never opened: no thread of the parent's is in the pool, and the child
+  // opens pools as any process does.
+  if (currentCycle() == 0)
+    return;
   if (Thread::callerInPomp())
     fatal("fork() from a pool thread or inside a parallel region is not "
           "supported");
-  openMutex_.init();
-  pthreadsMutex_.init();
   current_.store(closedCycle(currentCycle()));
   busy_.store(SlotMask::below(kMaxThreads)); // No slot is idle.
   numPoolThreads_.store(0);
@@ -448,9 +455,6 @@ int Pool::open(int fallback, int *limit) {
       return POMP_ERR_LIMIT;
     if (!allocate(lim))
       return POMP_ERR_NOMEM;
-#if POMP_ATFORK
-    registerForkHandler();
-#endif
     if (!settings.limit())
       settings.setLimit(lim, settings.limitToFix(0) ? Settings::kLimitNumThreads
                                                     : Settings::kLimitFallback);
