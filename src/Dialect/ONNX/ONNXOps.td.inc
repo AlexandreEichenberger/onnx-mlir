@@ -4915,9 +4915,9 @@ def ONNXModOp:ONNX_Op<"Mod",
   The returned value has the same sign as `x` (except if `x` is `-0`) and is less or equal to `|y|` in magnitude.
   The following special cases apply when `fmod` is set to `1`:
   - If `x` is `-0` and `y` is greater than zero, either `+0` or `-0` may be returned.
-  - If `x` is `±∞` and `y` is not `NaN`, `NaN` is returned.
+  - If `x` is `±inf` and `y` is not `NaN`, `NaN` is returned.
   - If `y` is `±0` and `x` is not `NaN`, `NaN` should be returned.
-  - If `y` is `±∞` and `x` is finite, `x` is returned.
+  - If `y` is `±inf` and `x` is finite, `x` is returned.
   - If either argument is `NaN`, `NaN` is returned.
   
   This operator supports **multidirectional (i.e., NumPy-style) broadcasting**; for more details please check [the doc](Broadcasting.md).

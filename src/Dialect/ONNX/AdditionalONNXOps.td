@@ -807,7 +807,7 @@ def ONNXIm2ColOp: ONNX_Op<"Im2Col",
     And output spatial dims: [O1, O2, ..., ON]
     
     Output shape: [N, CI * K1 * K2 * ... * KN, O1 * O2 * ... * ON]
-                   ↑  ↑                             ↑
+                   ^  ^                             ^
                  batch flattened receptive field    flattened output positions
     
     For each batch n and output position q, output[n, :, q] contains the

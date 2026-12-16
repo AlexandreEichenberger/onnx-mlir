@@ -860,7 +860,7 @@ def IsNotConvProducer : Constraint<CPred<
 
 /// reorder relu-> maxpool to maxpool->relu
 def ReorderReluMaxPoolPattern : Pattern<
-  // Match: maxpool(relu(x)) → relu(maxpool(x))
+  // Match: maxpool(relu(x)) -> relu(maxpool(x))
   (ONNXMaxPoolSingleOutOp:$maxpool
     (ONNXReluOp:$relu $X),
     $auto_pad, $ceil_mode, $dilations, $kernel_shape,

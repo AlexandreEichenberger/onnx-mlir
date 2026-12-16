@@ -48,7 +48,7 @@ def ExpandAttentionMaskPass : Pass<"expand-attention-mask", "func::FuncOp"> {
     
     Expands mask and/or scale operands once if:
     1. Add is part of MatMul-[Mul]-Add-Softmax pattern
-    2. Operand is used in ≥4 such patterns (configurable threshold)
+    2. Operand is used in >=4 such patterns (configurable threshold)
     3. All uses have same target shape (verified using DimAnalysis)
     
     Eliminates broadcasting in Add and Mul operations for NNPA compatibility.

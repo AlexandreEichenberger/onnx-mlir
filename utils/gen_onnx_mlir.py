@@ -1209,6 +1209,35 @@ def gen_op_name(schema, with_version):
 
 
 # Generate entry for a given operation given by opName (from schema).
+# Characters outside Latin-1 in ONNX docs, with ASCII replacements. TableGen on
+# z/OS writes generated files in EBCDIC (IBM-1047), which cannot represent them
+# (the write fails with EDC5122I), so descriptions are kept within Latin-1.
+NON_LATIN1_REPLACEMENTS = {
+    "\u2018": "'",  # left single quote
+    "\u2019": "'",  # right single quote
+    "\u201c": '"',  # left double quote
+    "\u201d": '"',  # right double quote
+    "\u2013": "-",  # en dash
+    "\u2014": "--",  # em dash
+    "\u2212": "-",  # minus sign
+    "\u2026": "...",  # ellipsis
+    "\u2260": "!=",
+    "\u2264": "<=",
+    "\u2265": ">=",
+    "\u2190": "<-",
+    "\u2192": "->",
+    "\u2191": "^",
+    "\u2193": "v",
+    "\u221e": "inf",
+    "\u03c0": "pi",
+}
+
+
+def to_latin1(text):
+    text = "".join(NON_LATIN1_REPLACEMENTS.get(c, c) for c in text)
+    return "".join(c if ord(c) <= 0xFF else "?" for c in text)
+
+
 def gen_op_def(schema, with_version=False):
     indent = inc_indent()
     opName = gen_op_name(schema, with_version)
@@ -1263,7 +1292,7 @@ def gen_op_def(schema, with_version=False):
     # Generate description.
     s += indent + "let description = [{\n"
     if schema.doc:
-        lines = schema.doc.lstrip().splitlines()
+        lines = to_latin1(schema.doc.lstrip()).splitlines()
         for line in lines:
             escaped_line = line.replace('"', '\\"').replace("}]", "\\}\\]")
             # Description does not really need to have "" for each line.
