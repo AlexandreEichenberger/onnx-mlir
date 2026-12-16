@@ -22,6 +22,11 @@
 /// are linked in to.
 #if defined(_WIN32)
 #define OM_EXTERNAL_VISIBILITY __declspec(dllexport)
+#elif defined(__MVS__)
+// z/OS DLLs export only symbols with default visibility, which is not the
+// compiler default there (e.g. omInstrumentPrint, linked into each model .so
+// from cruntime, must be found by dlsym).
+#define OM_EXTERNAL_VISIBILITY __attribute__((visibility("default")))
 #else
 #define OM_EXTERNAL_VISIBILITY
 #endif
