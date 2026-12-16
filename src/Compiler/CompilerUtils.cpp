@@ -500,6 +500,10 @@ static int genSharedLib(std::string sharedLibNameWithExt,
     if (lib == "ompruntime")
       sharedLibOpts.emplace_back("-Wl,--exclude-libs,lib" + lib + ".a");
 #endif
+    // A library given by absolute path (e.g. a z/OS side deck such as
+    // /usr/lpp/aie/zdnn/lib/libzdnn.x) is passed to the linker as is.
+    if (llvm::sys::path::is_absolute(lib))
+      continue;
     lib = "-l" + lib;
   }
   llvm::for_each(libDirs, [](std::string &libDir) { libDir = "-L" + libDir; });

@@ -17,6 +17,9 @@
 #include "mlir/Transforms/Passes.h"
 #include "llvm/Support/Debug.h"
 
+#include <cstdlib>
+#include <string>
+
 #include "src/Accelerators/NNPA/Compiler/NNPACompilerUtils.hpp"
 #include "src/Accelerators/NNPA/Conversion/ONNXToZHigh/ONNXLegalityCheck.hpp"
 #include "src/Accelerators/NNPA/Conversion/ZHighToZLow/ZHighToZLow.hpp"
@@ -61,7 +64,17 @@ NNPAAccelerator::NNPAAccelerator() : Accelerator(Accelerator::Kind::NNPA) {
   // Order is important! libRuntimeNNPA depends on libzdnn
   std::vector<std::string> libs;
   libs.push_back("RuntimeNNPA");
+#if defined(__MVS__)
+  // On z/OS, zDNN is the system DLL (libzdnn.so), linked through its side
+  // deck libzdnn.x. The binder's -l only finds archives (libzdnn.a), so pass
+  // the side deck by path: $ZDNN_LIBRARY_DIR, else the default install.
+  const char *zdnnDir = std::getenv("ZDNN_LIBRARY_DIR");
+  libs.push_back(
+      std::string((zdnnDir && *zdnnDir) ? zdnnDir : "/usr/lpp/aie/zdnn/lib") +
+      "/libzdnn.x");
+#else
   libs.push_back("zdnn");
+#endif
   // Add OMP library if needed.
 #ifdef ZDNNX_WITH_OMP
   // Use LLVM's OpenMP if LLVM is built with OpenMP enabled.
