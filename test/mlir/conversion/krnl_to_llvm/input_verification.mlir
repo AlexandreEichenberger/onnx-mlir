@@ -1,4 +1,4 @@
-// RUN: onnx-mlir-opt --convert-krnl-to-llvm="verify-input-tensors=true" --canonicalize %s -split-input-file | FileCheck %s
+// RUN: onnx-mlir-opt --convert-krnl-to-llvm="verify-input-tensors=true" --canonicalize %s -split-input-file | FileCheck %s -DEINVAL=%if system-zos %{121%} %else %{22%}
 
 // -----
 
@@ -28,7 +28,7 @@ module {
 // CHECK-DAG:       [[VAR_13_1_:%.+]] = llvm.mlir.addressof @"om_Wrong data type for the input 0: expect f32\0A" : !llvm.ptr
 // CHECK-DAG:       [[VAR_14_1_:%.+]] = llvm.mlir.constant(1 : i64) : i64
 // CHECK-DAG:       [[VAR_14_2_:%.+]] = llvm.mlir.zero : !llvm.ptr
-// CHECK-DAG:       [[VAR_15_1_:%.+]] = llvm.mlir.constant(22 : i32) : i32
+// CHECK-DAG:       [[VAR_15_1_:%.+]] = llvm.mlir.constant([[EINVAL]] : i32) : i32
 // CHECK-DAG:       [[VAR_16_1_:%.+]] = llvm.mlir.addressof @"om_Wrong number of input tensors: expect 2, but got {{\%}}lld\0A" : !llvm.ptr
 // CHECK-DAG:       [[VAR_17_1_:%.+]] = llvm.mlir.constant(2 : i64) : i64
 // CHECK-DAG:       [[VAR_18_1_:%.+]] = llvm.call @omTensorListGetSize([[arg0_]]) : (!llvm.ptr) -> i64
