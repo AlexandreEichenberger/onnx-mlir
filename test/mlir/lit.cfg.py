@@ -58,6 +58,18 @@ llvm_config.use_default_substitutions()
 # Tweak the PATH to include the tools dir.
 llvm_config.with_environment("PATH", config.llvm_tools_dir, append_path=True)
 
+# On z/OS, onnx-mlir links models by running the C++ compiler, which finds the
+# Language Environment data sets through its configuration and environment
+# (e.g. CLANG_CONFIG_PATH, STEPLIB, _CC_*/_C89_* prefixes). lit only passes a
+# few z/OS variables through, so without these the binder looks for the default
+# CEE.SCEEBND2/CEE.SCEELIB data sets and the link fails.
+if sys.platform == "zos":
+    for name, value in os.environ.items():
+        if name in ("CLANG_CONFIG_PATH", "STEPLIB", "LIBPATH") or name.startswith(
+            ("_CC_", "_C89_", "_CXX_")
+        ):
+            config.environment[name] = value
+
 tool_dirs = [config.onnx_mlir_tools_dir, config.mlir_tools_dir, config.llvm_tools_dir]
 
 tools = [
