@@ -22,16 +22,7 @@
 #include "llvm/Support/CommandLine.h"
 #include "llvm/Support/FileSystem.h"
 
-#if defined(_WIN32)
-
-#include <stdint.h>
-
-typedef uint8_t u_int8_t;
-typedef uint16_t u_int16_t;
-typedef uint32_t u_int32_t;
-typedef uint64_t u_int64_t;
-
-#endif
+#include <cstdint>
 
 llvm::cl::opt<std::string> Filename(
     llvm::cl::Positional, llvm::cl::desc("<input file>"), llvm::cl::Required);
@@ -102,14 +93,14 @@ int main(int argc, char **argv) {
     return printBuffer<CPP_TYPE>(buffer);
 
   PRINT_BUFFER_FOR_TYPE(onnx::TensorProto::BOOL, bool);
-  PRINT_BUFFER_FOR_TYPE(onnx::TensorProto::UINT8, u_int8_t);
-  PRINT_BUFFER_FOR_TYPE(onnx::TensorProto::UINT16, u_int16_t);
+  PRINT_BUFFER_FOR_TYPE(onnx::TensorProto::UINT8, uint8_t);
+  PRINT_BUFFER_FOR_TYPE(onnx::TensorProto::UINT16, uint16_t);
   PRINT_BUFFER_FOR_TYPE(onnx::TensorProto::INT16, int16_t);
   PRINT_BUFFER_FOR_TYPE(onnx::TensorProto::INT32, int32_t);
   PRINT_BUFFER_FOR_TYPE(onnx::TensorProto::INT64, int64_t);
 
   PRINT_BUFFER_FOR_TYPE(onnx::TensorProto::FLOAT, float);
   PRINT_BUFFER_FOR_TYPE(onnx::TensorProto::DOUBLE, double);
-  PRINT_BUFFER_FOR_TYPE(onnx::TensorProto::UINT32, u_int32_t);
-  PRINT_BUFFER_FOR_TYPE(onnx::TensorProto::UINT64, u_int64_t);
+  PRINT_BUFFER_FOR_TYPE(onnx::TensorProto::UINT32, uint32_t);
+  PRINT_BUFFER_FOR_TYPE(onnx::TensorProto::UINT64, uint64_t);
 }
