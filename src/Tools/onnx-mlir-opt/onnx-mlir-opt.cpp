@@ -42,6 +42,7 @@
 #include "src/Dialect/Krnl/KrnlOps.hpp"
 #include "src/Dialect/ONNX/ONNXDialect.hpp"
 #include "src/Dialect/ONNX/ONNXOps.hpp"
+#include "src/Support/OpenInputFile.hpp"
 #include "src/Version/Version.hpp"
 
 using namespace mlir;
@@ -133,7 +134,7 @@ int main(int argc, char **argv) {
 
   // Set up the input file.
   std::string error_message;
-  auto file = openInputFile(inputFilename, &error_message);
+  auto file = onnx_mlir::openInputFile(inputFilename, &error_message);
   if (!error_message.empty()) {
     llvm::errs() << "Failure to open file; " << error_message << "\n";
     return 1;

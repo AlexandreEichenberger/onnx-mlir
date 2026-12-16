@@ -38,6 +38,7 @@
 #include "src/Dialect/ONNX/ONNXOps/OpHelper.hpp"
 #include "src/Interface/HasOnnxSubgraphOpInterface.hpp"
 #include "src/Interface/ResultTypeInferenceOpInterface.hpp"
+#include "src/Support/OpenInputFile.hpp"
 #include "src/Support/SuppressWarnings.h"
 
 SUPPRESS_WARNINGS_PUSH
@@ -1777,7 +1778,7 @@ namespace {
 int readAndStripComments(
     StringRef fname, std::string *errorMessage, std::string &contents) {
   contents.clear();
-  auto buf = openInputFile(fname, errorMessage);
+  auto buf = onnx_mlir::openInputFile(fname, errorMessage);
   if (!buf) {
     return InvalidInputFileAccess;
   }

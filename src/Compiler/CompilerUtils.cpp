@@ -53,6 +53,7 @@
 #include "src/Compiler/CompilerOptions.hpp"
 #include "src/Compiler/CompilerPasses.hpp"
 #include "src/Compiler/HeapReporter.hpp"
+#include "src/Support/OpenInputFile.hpp"
 #include "src/Version/Version.hpp"
 
 using namespace mlir;
@@ -166,7 +167,7 @@ static void loadMLIR(std::string inputFilename, mlir::MLIRContext &context,
   // The mlir format indicates that one or more of the supported
   // representations are used in the file.
   std::string errorMessage;
-  auto input = openInputFile(inputFilename, &errorMessage);
+  auto input = onnx_mlir::openInputFile(inputFilename, &errorMessage);
   if (!input) {
     llvm::errs() << errorMessage << "\n";
     exit(1);
