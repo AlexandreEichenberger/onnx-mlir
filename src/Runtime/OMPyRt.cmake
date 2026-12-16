@@ -67,5 +67,5 @@ if(WIN32)
     LLVMSupport
   )
 else()
-  target_link_libraries(OMExecutionSession PRIVATE dl)
+  target_link_libraries(OMExecutionSession PRIVATE ${CMAKE_DL_LIBS})
 endif()
