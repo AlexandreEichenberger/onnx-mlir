@@ -20,6 +20,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <csignal>
 #include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -311,9 +312,12 @@ int Command::exec(const std::string &wdir) {
     }
     std::string errorMsg = "Command '" + path + "' terminated by " + signalName;
     // Check if core dump was produced.
+    // WCOREDUMP is not POSIX (e.g. z/OS does not define it).
+#ifdef WCOREDUMP
     if (WCOREDUMP(status)) {
       errorMsg += " (core dumped)";
     }
+#endif
     throw CommandException(errorMsg);
 
   } else if (WIFSTOPPED(status)) {
