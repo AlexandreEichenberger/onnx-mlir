@@ -655,7 +655,8 @@ static int compileModuleToJniJar(
   llvm::sys::path::append(jniLibDir, "libmodel");
   std::string jniLibBase = llvm::StringRef(jniLibDir).str();
 
-#if defined(__APPLE__) && defined(__clang__)
+// The macOS and z/OS linkers have no -z noexecstack option.
+#if (defined(__APPLE__) && defined(__clang__)) || defined(__MVS__)
 #define NOEXECSTACK                                                            \
   {}
 #else
