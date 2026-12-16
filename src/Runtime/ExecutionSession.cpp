@@ -535,7 +535,12 @@ std::string ExecutionSession::reportErrnoError(bool fromSignal) const {
   std::stringstream errStr;
   if (fromSignal) {
     // errno contains the signal number when fromSignal is true
+#if defined(__MVS__)
+    // z/OS has no strsignal().
+    std::string signalStr = "signal " + std::to_string(errno);
+#else
     std::string signalStr = std::string(strsignal(errno));
+#endif
     errStr << "Runtime error during inference caught signal " << errno << ", '"
            << signalStr << "'." << std::endl;
   } else {
